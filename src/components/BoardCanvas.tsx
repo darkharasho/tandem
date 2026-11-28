@@ -1,28 +1,46 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Maximize, Minus, Plus, Sparkles } from 'lucide-react';
 import type { Viewport } from '../../shared/types';
-import { DEFAULT_VIEWPORT, panBy, wheelZoomFactor, zoomAt } from '../lib/viewport';
+import { DEFAULT_VIEWPORT, panBy, screenToWorld, wheelZoomFactor, zoomAt } from '../lib/viewport';
+
+/** Imperative hooks the board uses to drive the canvas. */
+export interface CanvasControls {
+  /** Zoom by `factor`, keeping the given client (window) point fixed. */
+  zoomAtClient(factor: number, clientX: number, clientY: number): void;
+  /** The world point at the centre of the visible canvas. */
+  worldCenter(): { x: number; y: number };
+}
+
+const ZoomContext = createContext(1);
+/** Current canvas zoom, for converting pointer deltas to world units. */
+export const useCanvasZoom = () => useContext(ZoomContext);
 
 interface Props {
   initialViewport: Viewport;
   onViewportChange: (vp: Viewport) => void;
   isEmpty: boolean;
+  controlRef?: RefObject<CanvasControls | null>;
+  /** Pointer down on empty canvas (e.g. to clear the selection). */
+  onBackgroundPointerDown?: () => void;
+  /** Rendered above the canvas, outside the transformed world. */
+  overlay?: ReactNode;
   children?: ReactNode;
 }
 
 const DOT_GAP = 24;
 
 /**
- * Infinite pan/zoom surface. One transformed layer holds the world (artifacts
- * arrive in Phase 2); the dot grid is a background that tracks the transform so
- * it costs nothing to redraw.
+ * Infinite pan/zoom surface. One transformed layer holds the world (artifact
+ * cards); the dot grid is a background that tracks the transform so it costs
+ * nothing to redraw. Elements marked `data-canvas-scroll` keep native scrolling
+ * unless ctrl/⌘ is held.
  *
  *   wheel / trackpad scroll → pan
  *   ctrl/⌘ + wheel, pinch  → zoom at cursor
  *   drag empty canvas      → pan
  *   ⌘/ctrl 0, =, -         → reset / zoom in / zoom out
  */
-export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, children }: Props) {
+export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, controlRef, onBackgroundPointerDown, overlay, children }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [vp, setVp] = useState<Viewport>(initialViewport);
   const [panning, setPanning] = useState(false);
@@ -58,11 +76,32 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, childr
     setVp((v) => zoomAt(v, v.zoom * factor, sx ?? r.width / 2, sy ?? r.height / 2));
   }, []);
 
+  const vpRef = useRef(vp);
+  vpRef.current = vp;
+  useEffect(() => {
+    if (!controlRef) return;
+    controlRef.current = {
+      zoomAtClient(factor, clientX, clientY) {
+        const r = ref.current?.getBoundingClientRect();
+        if (r) zoomBy(factor, clientX - r.left, clientY - r.top);
+      },
+      worldCenter() {
+        const r = ref.current?.getBoundingClientRect();
+        return screenToWorld(vpRef.current, (r?.width ?? 0) / 2, (r?.height ?? 0) / 2);
+      },
+    };
+    return () => {
+      controlRef.current = null;
+    };
+  }, [controlRef, zoomBy]);
+
   // Wheel needs a non-passive listener to stop the page itself zooming.
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
+      const zooming = e.ctrlKey || e.metaKey;
+      if (!zooming && (e.target as HTMLElement | null)?.closest?.('[data-canvas-scroll]')) return;
       e.preventDefault();
       const r = el.getBoundingClientRect();
       if (e.ctrlKey || e.metaKey) {
@@ -93,6 +132,7 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, childr
   const onPointerDown = (e: React.PointerEvent) => {
     // Only the background pans; artifacts handle their own pointers.
     if (e.target !== e.currentTarget || (e.button !== 0 && e.button !== 1)) return;
+    onBackgroundPointerDown?.();
     drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
     e.currentTarget.setPointerCapture(e.pointerId);
     setPanning(true);
@@ -135,9 +175,11 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, childr
           className="pointer-events-none absolute left-0 top-0 origin-top-left"
           style={{ transform: `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})` }}
         >
-          <div className="pointer-events-auto">{children}</div>
+          <ZoomContext.Provider value={vp.zoom}>{children}</ZoomContext.Provider>
         </div>
       </div>
+
+      {overlay}
 
       {isEmpty && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
@@ -148,7 +190,7 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, childr
             <div className="text-[15px] font-medium text-fg">An empty board</div>
             <div className="leading-relaxed text-fg-2">
               Say what you want to build in the conversation. The AI answers here with live, interactive pieces you can use
-              and pin notes to.
+              and pin notes to. Or use Insert to add one yourself.
             </div>
           </div>
         </div>
@@ -160,7 +202,7 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, childr
         </ZoomButton>
         <button
           className="no-drag h-7 min-w-[52px] rounded-md px-1.5 font-mono text-[11px] text-fg-2 hover:bg-s4 hover:text-fg"
-          onClick={() => setVp((v) => ({ ...v, zoom: 1 }))}
+          onClick={() => zoomBy(1 / vp.zoom)}
           title="Reset zoom to 100%"
         >
           {Math.round(vp.zoom * 100)}%

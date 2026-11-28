@@ -5,7 +5,9 @@
 //     <workspaceId>/
 //       workspace.json            name, timestamps, board list (ordered)
 //       boards/<boardId>/
-//         board.json              viewport, artifacts, notes
+//         board.json              viewport, artifact metadata, notes
+//         artifacts/<artifactId>/
+//           v1.html, v2.html …    one file per source version
 //     .trash/<id>-<timestamp>/    deleted workspaces/boards (never hard-deleted)
 //
 // No Electron imports, so it runs under plain Node in tests.
@@ -14,7 +16,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
+  ARTIFACT_EXT,
   SCHEMA_VERSION,
+  type Artifact,
+  type ArtifactKind,
+  type Frame,
+  type NewArtifact,
   type Board,
   type Viewport,
   type Workspace,
@@ -24,10 +31,15 @@ import {
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const TRASH_DIR = '.trash';
 const MAX_NAME = 120;
+/** Generous, but stops a runaway generation from writing gigabytes. */
+export const MAX_SOURCE_BYTES = 2 * 1024 * 1024;
+const MIN_SIZE = 80;
+const MAX_SIZE = 8000;
+const MAX_COORD = 1e6;
 
 export class StoreError extends Error {
   constructor(
-    public code: 'invalid_id' | 'invalid_name' | 'not_found' | 'corrupt',
+    public code: 'invalid_id' | 'invalid_name' | 'invalid_input' | 'not_found' | 'corrupt',
     message: string,
   ) {
     super(message);
@@ -58,6 +70,36 @@ export function makeId(name: string): string {
     .slice(0, 40);
   const suffix = crypto.randomBytes(3).toString('hex');
   return slug ? `${slug}-${suffix}` : suffix;
+}
+
+function cleanFrame(f: Frame): Frame {
+  const nums = [f?.x, f?.y, f?.w, f?.h];
+  if (!nums.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    throw new StoreError('invalid_input', 'Invalid artifact frame');
+  }
+  const clampSize = (n: number) => Math.round(Math.min(MAX_SIZE, Math.max(MIN_SIZE, n)));
+  const clampCoord = (n: number) => Math.round(Math.min(MAX_COORD, Math.max(-MAX_COORD, n)));
+  return { x: clampCoord(f.x), y: clampCoord(f.y), w: clampSize(f.w), h: clampSize(f.h) };
+}
+
+function checkSource(source: string): string {
+  if (typeof source !== 'string') throw new StoreError('invalid_input', 'Artifact source must be text');
+  if (Buffer.byteLength(source, 'utf8') > MAX_SOURCE_BYTES) {
+    throw new StoreError('invalid_input', `Artifact source is larger than ${MAX_SOURCE_BYTES / 1024 / 1024} MB`);
+  }
+  return source;
+}
+
+function checkKind(kind: ArtifactKind): ArtifactKind {
+  if (typeof kind !== 'string' || !Object.hasOwn(ARTIFACT_EXT, kind)) throw new StoreError('invalid_input', `Unknown artifact kind: ${String(kind)}`);
+  return kind;
+}
+
+async function writeTextAtomic(file: string, text: string): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  await fs.writeFile(tmp, text, 'utf8');
+  await fs.rename(tmp, file);
 }
 
 async function writeJsonAtomic(file: string, data: unknown): Promise<void> {
@@ -173,7 +215,7 @@ export class WorkspaceStore {
     return ws;
   }
 
-  rename(id: string, name: string): Promise<Workspace> {
+  async rename(id: string, name: string): Promise<Workspace> {
     const clean = cleanName(name);
     return this.withLock(id, async () => {
       const ws = await this.get(id);
@@ -183,7 +225,7 @@ export class WorkspaceStore {
     });
   }
 
-  remove(id: string): Promise<void> {
+  async remove(id: string): Promise<void> {
     return this.withLock(id, async () => {
       await this.get(id);
       await this.moveToTrash(this.wsDir(id), id);
@@ -203,7 +245,7 @@ export class WorkspaceStore {
     };
   }
 
-  createBoard(wsId: string, name: string): Promise<Board> {
+  async createBoard(wsId: string, name: string): Promise<Board> {
     const clean = cleanName(name);
     return this.withLock(wsId, async () => {
       const ws = await this.get(wsId);
@@ -225,7 +267,7 @@ export class WorkspaceStore {
     return board;
   }
 
-  renameBoard(wsId: string, boardId: string, name: string): Promise<Board> {
+  async renameBoard(wsId: string, boardId: string, name: string): Promise<Board> {
     const clean = cleanName(name);
     return this.withLock(wsId, async () => {
       const ws = await this.get(wsId);
@@ -243,7 +285,7 @@ export class WorkspaceStore {
   }
 
   /** Removes a board. The last board can't be removed; a workspace always has one. */
-  removeBoard(wsId: string, boardId: string): Promise<Workspace> {
+  async removeBoard(wsId: string, boardId: string): Promise<Workspace> {
     return this.withLock(wsId, async () => {
       const ws = await this.get(wsId);
       if (!ws.boards.some((b) => b.id === boardId)) throw new StoreError('not_found', `Board ${boardId} not found`);
@@ -255,7 +297,7 @@ export class WorkspaceStore {
     });
   }
 
-  saveViewport(wsId: string, boardId: string, viewport: Viewport): Promise<void> {
+  async saveViewport(wsId: string, boardId: string, viewport: Viewport): Promise<void> {
     const { x, y, zoom } = viewport ?? ({} as Viewport);
     if (![x, y, zoom].every((n) => typeof n === 'number' && Number.isFinite(n)) || zoom <= 0) {
       throw new StoreError('invalid_name', 'Invalid viewport');
@@ -264,6 +306,109 @@ export class WorkspaceStore {
     return this.withLock(wsId, async () => {
       const board = await this.getBoard(wsId, boardId);
       await writeJsonAtomic(this.boardFile(wsId, boardId), { ...board, viewport: { x, y, zoom } });
+    });
+  }
+
+  // ── Artifacts ────────────────────────────────────────────────────────────
+
+  private artifactDir(wsId: string, boardId: string, artifactId: string) {
+    return path.join(this.boardDir(wsId, boardId), 'artifacts', assertId(artifactId));
+  }
+  private sourceFile(wsId: string, boardId: string, a: Pick<Artifact, 'id' | 'kind'>, version: number) {
+    if (!Number.isInteger(version) || version < 1) throw new StoreError('invalid_input', `Invalid version: ${version}`);
+    return path.join(this.artifactDir(wsId, boardId, a.id), `v${version}.${ARTIFACT_EXT[a.kind]}`);
+  }
+
+  private async findArtifact(wsId: string, boardId: string, artifactId: string): Promise<{ board: Board; artifact: Artifact }> {
+    assertId(artifactId);
+    const board = await this.getBoard(wsId, boardId);
+    const artifact = board.artifacts.find((a) => a.id === artifactId);
+    if (!artifact) throw new StoreError('not_found', `Artifact ${artifactId} not found`);
+    return { board, artifact };
+  }
+
+  private async writeBoard(wsId: string, board: Board): Promise<void> {
+    await writeJsonAtomic(this.boardFile(wsId, board.id), board);
+  }
+
+  async createArtifact(wsId: string, boardId: string, input: NewArtifact): Promise<Artifact> {
+    const kind = checkKind(input?.kind);
+    const title = cleanName(input.title);
+    const source = checkSource(input.source);
+    const frame = cleanFrame(input.frame);
+    return this.withLock(wsId, async () => {
+      const board = await this.getBoard(wsId, boardId);
+      const at = this.stamp();
+      const artifact: Artifact = { id: makeId(title), kind, title, version: 1, createdAt: at, updatedAt: at, ...frame };
+      await writeTextAtomic(this.sourceFile(wsId, boardId, artifact, 1), source);
+      await this.writeBoard(wsId, { ...board, updatedAt: at, artifacts: [...board.artifacts, artifact] });
+      return artifact;
+    });
+  }
+
+  /** Reads one version of an artifact's source (the latest by default). */
+  async readArtifactSource(wsId: string, boardId: string, artifactId: string, version?: number): Promise<{ artifact: Artifact; source: string }> {
+    const { artifact } = await this.findArtifact(wsId, boardId, artifactId);
+    const v = version ?? artifact.version;
+    if (v > artifact.version) throw new StoreError('not_found', `Artifact ${artifactId} has no version ${v}`);
+    try {
+      return { artifact, source: await fs.readFile(this.sourceFile(wsId, boardId, artifact, v), 'utf8') };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new StoreError('not_found', `Artifact ${artifactId} v${v} is missing`);
+      throw err;
+    }
+  }
+
+  /** Writes a new version; older versions stay on disk. */
+  async updateArtifactSource(wsId: string, boardId: string, artifactId: string, source: string): Promise<Artifact> {
+    checkSource(source);
+    return this.withLock(wsId, async () => {
+      const { board, artifact } = await this.findArtifact(wsId, boardId, artifactId);
+      const at = this.stamp();
+      const next = { ...artifact, version: artifact.version + 1, updatedAt: at };
+      await writeTextAtomic(this.sourceFile(wsId, boardId, next, next.version), source);
+      await this.writeBoard(wsId, { ...board, updatedAt: at, artifacts: board.artifacts.map((a) => (a.id === artifactId ? next : a)) });
+      return next;
+    });
+  }
+
+  async renameArtifact(wsId: string, boardId: string, artifactId: string, title: string): Promise<Artifact> {
+    const clean = cleanName(title);
+    return this.withLock(wsId, async () => {
+      const { board, artifact } = await this.findArtifact(wsId, boardId, artifactId);
+      const next = { ...artifact, title: clean, updatedAt: this.stamp() };
+      await this.writeBoard(wsId, { ...board, artifacts: board.artifacts.map((a) => (a.id === artifactId ? next : a)) });
+      return next;
+    });
+  }
+
+  /** Moves/resizes several artifacts at once. Unknown ids are ignored (they may have just been deleted). */
+  async setArtifactFrames(wsId: string, boardId: string, frames: Record<string, Frame>): Promise<void> {
+    const clean = Object.fromEntries(Object.entries(frames ?? {}).map(([id, f]) => [assertId(id), cleanFrame(f)]));
+    return this.withLock(wsId, async () => {
+      const board = await this.getBoard(wsId, boardId);
+      // Layout changes aren't content edits, so updatedAt stays put.
+      await this.writeBoard(wsId, {
+        ...board,
+        artifacts: board.artifacts.map((a) => (clean[a.id] ? { ...a, ...clean[a.id] } : a)),
+      });
+    });
+  }
+
+  async removeArtifacts(wsId: string, boardId: string, artifactIds: string[]): Promise<void> {
+    const ids = new Set((artifactIds ?? []).map(assertId));
+    return this.withLock(wsId, async () => {
+      const board = await this.getBoard(wsId, boardId);
+      const doomed = board.artifacts.filter((a) => ids.has(a.id));
+      if (doomed.length === 0) return;
+      for (const a of doomed) {
+        try {
+          await this.moveToTrash(this.artifactDir(wsId, boardId, a.id), `${wsId}--${boardId}--${a.id}`);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        }
+      }
+      await this.writeBoard(wsId, { ...board, updatedAt: this.stamp(), artifacts: board.artifacts.filter((a) => !ids.has(a.id)) });
     });
   }
 }

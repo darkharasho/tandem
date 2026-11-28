@@ -1,8 +1,16 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, protocol, screen, session, shell } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StoreError, WorkspaceStore } from './services/workspaceStore';
-import type { Viewport } from '../shared/types';
+import { MIN_H, MIN_W, defaultBounds, isVisibleOn, loadWindowState, saveWindowState } from './services/windowState';
+import {
+  ARTIFACT_CSP,
+  ARTIFACT_SCHEME,
+  buildArtifactDocument,
+  errorDocument,
+  parseArtifactUrl,
+} from './services/artifactDocument';
+import type { Frame, NewArtifact, Viewport } from '../shared/types';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -17,13 +25,56 @@ const CHROME_FG = '#c9d0da';
 
 let mainWindow: BrowserWindow | null = null;
 
+// Must happen before `ready`. `standard` gives artifact documents a normal URL
+// model; they still get an opaque origin because the iframe is sandboxed.
+protocol.registerSchemesAsPrivileged([{ scheme: ARTIFACT_SCHEME, privileges: { standard: true, secure: true } }]);
+
+function artifactResponse(status: number, html: string): Response {
+  return new Response(html, {
+    status,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': ARTIFACT_CSP,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
+function registerArtifactProtocol() {
+  protocol.handle(ARTIFACT_SCHEME, async (req) => {
+    const ref = parseArtifactUrl(req.url);
+    if (!ref) return artifactResponse(400, errorDocument('Bad artifact address.'));
+    try {
+      const { artifact, source } = await store.readArtifactSource(ref.workspaceId, ref.boardId, ref.artifactId, ref.version);
+      if (artifact.kind !== 'html') return artifactResponse(400, errorDocument('This artifact is not HTML.'));
+      return artifactResponse(200, buildArtifactDocument(source));
+    } catch (err) {
+      const msg = err instanceof StoreError ? err.message : 'Could not load this artifact.';
+      if (!(err instanceof StoreError)) console.error('[artifact]', err);
+      return artifactResponse(404, errorDocument(msg));
+    }
+  });
+}
+
+// The app needs no camera, mic, geolocation, notifications…, and artifacts get none either.
+function lockDownSession() {
+  session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+}
+
 function createWindow() {
   const isMac = process.platform === 'darwin';
+  const stateFile = path.join(app.getPath('userData'), 'window-state.json');
+  const saved = loadWindowState(stateFile);
+  const workAreas = screen.getAllDisplays().map((d) => d.workArea);
+  const bounds =
+    saved && isVisibleOn(saved.bounds, workAreas) ? saved.bounds : defaultBounds(screen.getPrimaryDisplay().workArea);
   mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    minWidth: 900,
-    minHeight: 600,
+    ...bounds,
+    minWidth: MIN_W,
+    minHeight: MIN_H,
+    show: false,
     backgroundColor: CHROME_BG,
     titleBarStyle: 'hidden',
     ...(isMac ? { trafficLightPosition: { x: 14, y: 12 } } : { titleBarOverlay: { color: CHROME_BG, symbolColor: CHROME_FG, height: 40 } }),
@@ -36,6 +87,12 @@ function createWindow() {
     },
   });
 
+  const win = mainWindow;
+  if (saved?.maximized) win.maximize();
+  win.once('ready-to-show', () => win.show());
+  // getNormalBounds() is the un-maximised size, so restoring from maximised still has a sensible size.
+  win.on('close', () => saveWindowState(stateFile, { bounds: win.getNormalBounds(), maximized: win.isMaximized() }));
+
   // Never let the app window itself navigate away or open popups in-process;
   // external links go to the system browser.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -44,6 +101,12 @@ function createWindow() {
   });
   mainWindow.webContents.on('will-navigate', (e, url) => {
     if (url !== mainWindow?.webContents.getURL()) e.preventDefault();
+  });
+  // Artifact frames may only ever show artifact documents: a link click or
+  // `location = …` inside one is cancelled.
+  mainWindow.webContents.on('will-frame-navigate', (e) => {
+    if (e.isMainFrame) return;
+    if (!e.url.startsWith(`${ARTIFACT_SCHEME}://`) && e.url !== 'about:blank') e.preventDefault();
   });
 
   if (process.env.VITE_DEV_SERVER_URL) {
@@ -84,9 +147,23 @@ function registerIpc() {
   handle('boards:rename', (ws: string, id: string, name: string) => store.renameBoard(ws, id, name));
   handle('boards:remove', (ws: string, id: string) => store.removeBoard(ws, id));
   handle('boards:saveViewport', (ws: string, id: string, vp: Viewport) => store.saveViewport(ws, id, vp));
+  handle('artifacts:create', (ws: string, board: string, input: NewArtifact) => store.createArtifact(ws, board, input));
+  handle('artifacts:source', async (ws: string, board: string, id: string, version?: number) =>
+    (await store.readArtifactSource(ws, board, id, version)).source,
+  );
+  handle('artifacts:updateSource', (ws: string, board: string, id: string, source: string) =>
+    store.updateArtifactSource(ws, board, id, source),
+  );
+  handle('artifacts:rename', (ws: string, board: string, id: string, title: string) => store.renameArtifact(ws, board, id, title));
+  handle('artifacts:setFrames', (ws: string, board: string, frames: Record<string, Frame>) =>
+    store.setArtifactFrames(ws, board, frames),
+  );
+  handle('artifacts:remove', (ws: string, board: string, ids: string[]) => store.removeArtifacts(ws, board, ids));
 }
 
 app.whenReady().then(() => {
+  lockDownSession();
+  registerArtifactProtocol();
   registerIpc();
   createWindow();
   app.on('activate', () => {

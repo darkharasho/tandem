@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
-import type { Board, Viewport, Workspace, WorkspaceSummary } from '../shared/types';
+import type { Board, Workspace, WorkspaceSummary } from '../shared/types';
 import { TitleBar } from './components/TitleBar';
-import { BoardCanvas } from './components/BoardCanvas';
+import { BoardView } from './components/BoardView';
 import { ConversationRail } from './components/ConversationRail';
 
 const api = window.tandem;
@@ -85,6 +85,7 @@ export default function App() {
   }, []);
 
   const run = (fn: () => Promise<unknown>) => () => void fn().catch(fail);
+  const updateBoard = useCallback((update: (b: Board) => Board) => setBoard((b) => (b ? update(b) : b)), []);
 
   if (!workspace || !board) {
     return (
@@ -94,10 +95,6 @@ export default function App() {
       </div>
     );
   }
-
-  const saveViewport = (vp: Viewport) => {
-    api.boards.saveViewport(workspace.id, board.id, vp).catch(fail);
-  };
 
   return (
     <div className="flex h-full flex-col">
@@ -155,11 +152,12 @@ export default function App() {
 
       <div className="flex min-h-0 flex-1">
         <main className="relative min-w-0 flex-1">
-          <BoardCanvas
+          <BoardView
             key={`${workspace.id}/${board.id}`}
-            initialViewport={board.viewport}
-            onViewportChange={saveViewport}
-            isEmpty={board.artifacts.length === 0}
+            workspaceId={workspace.id}
+            board={board}
+            onBoardChange={updateBoard}
+            onError={fail}
           />
           {error && (
             <div className="absolute left-1/2 top-4 z-40 flex max-w-lg -translate-x-1/2 items-start gap-2 rounded-lg border border-danger/40 bg-s3 px-3 py-2 text-[12.5px] text-fg shadow-xl shadow-black/40">

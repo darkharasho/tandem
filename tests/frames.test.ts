@@ -1,0 +1,39 @@
+import { describe, expect, it } from 'vitest';
+import { MIN_H, MIN_W, fitFrame, moveFrames, placeNew, pressSelection, resizeFrame } from '../src/lib/frames';
+
+const f = { x: 10, y: 20, w: 400, h: 300 };
+
+describe('frames', () => {
+  it('moves every frame by the same delta, rounded', () => {
+    expect(moveFrames({ a: f, b: { ...f, x: 0 } }, 5.4, -10.6)).toEqual({
+      a: { x: 15, y: 9, w: 400, h: 300 },
+      b: { x: 5, y: 9, w: 400, h: 300 },
+    });
+  });
+
+  it('resizes only along the grabbed edge, with a minimum', () => {
+    expect(resizeFrame(f, 'r', 50, 999)).toEqual({ ...f, w: 450 });
+    expect(resizeFrame(f, 'b', 999, 50)).toEqual({ ...f, h: 350 });
+    expect(resizeFrame(f, 'rb', -9999, -9999)).toEqual({ ...f, w: MIN_W, h: MIN_H });
+  });
+
+  it('fits height to content plus header, only growing width', () => {
+    expect(fitFrame(f, { w: 200, h: 500 }, 32)).toEqual({ ...f, w: 400, h: 532 });
+    expect(fitFrame(f, { w: 640, h: 10 }, 32)).toEqual({ ...f, w: 640, h: MIN_H });
+    expect(fitFrame(f, { w: 99999, h: 99999 }, 32)).toMatchObject({ w: 2400, h: 2400 });
+  });
+
+  it('selects on press', () => {
+    expect(pressSelection([], 'a', false)).toEqual(['a']);
+    expect(pressSelection(['a', 'b'], 'b', false)).toEqual(['a', 'b']);
+    expect(pressSelection(['a', 'b'], 'c', false)).toEqual(['c']);
+    expect(pressSelection(['a'], 'b', true)).toEqual(['a', 'b']);
+    expect(pressSelection(['a', 'b'], 'a', true)).toEqual(['b']);
+  });
+
+  it('places new cards centred, nudging repeats', () => {
+    expect(placeNew({ x: 0, y: 0 }, { w: 200, h: 100 }, 0)).toEqual({ x: -100, y: -50, w: 200, h: 100 });
+    expect(placeNew({ x: 0, y: 0 }, { w: 200, h: 100 }, 1)).toEqual({ x: -72, y: -22, w: 200, h: 100 });
+    expect(placeNew({ x: 0, y: 0 }, { w: 200, h: 100 }, 6)).toEqual({ x: -100, y: -50, w: 200, h: 100 });
+  });
+});

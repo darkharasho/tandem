@@ -1,0 +1,99 @@
+import { useEffect, useRef } from 'react';
+import type { PickedAnchor } from '../../../shared/types';
+
+export interface FrameEvents {
+  onFocus(): void;
+  onSize(size: { w: number; h: number }): void;
+  onError(message: string): void;
+  onEmit(data: unknown): void;
+  onPicked?(anchor: PickedAnchor): void;
+  onPickCancel?(): void;
+  /** Ctrl/⌘+wheel inside the artifact, already mapped to window coordinates. */
+  onZoomWheel(deltaY: number, clientX: number, clientY: number): void;
+}
+
+interface Props extends FrameEvents {
+  src: string;
+  title: string;
+  /** While the canvas is dragging/resizing, the frame must not eat pointer events. */
+  inert: boolean;
+  picking?: boolean;
+}
+
+type BridgeMessage =
+  | { __tandem: 1; type: 'focus' }
+  | { __tandem: 1; type: 'size'; w: number; h: number }
+  | { __tandem: 1; type: 'error'; message: string }
+  | { __tandem: 1; type: 'emit'; data: unknown }
+  | { __tandem: 1; type: 'picked'; anchor: PickedAnchor }
+  | { __tandem: 1; type: 'pick-cancel' }
+  | { __tandem: 1; type: 'wheel'; deltaY: number; x: number; y: number };
+
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+
+/**
+ * A sandboxed HTML artifact. `sandbox="allow-scripts"` without
+ * `allow-same-origin` gives it an opaque origin: no app DOM, storage, cookies
+ * or IPC. Its only channel out is postMessage, and only messages whose source
+ * is this exact frame are accepted.
+ */
+export function HtmlArtifact({ src, title, inert, picking, ...events }: Props) {
+  const ref = useRef<HTMLIFrameElement>(null);
+  const handlers = useRef(events);
+  handlers.current = events;
+
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      const frame = ref.current;
+      if (!frame || e.source !== frame.contentWindow) return;
+      const m = e.data as BridgeMessage;
+      if (!m || m.__tandem !== 1) return;
+      const h = handlers.current;
+      switch (m.type) {
+        case 'focus':
+          h.onFocus();
+          break;
+        case 'size':
+          h.onSize({ w: num(m.w), h: num(m.h) });
+          break;
+        case 'error':
+          h.onError(String(m.message).slice(0, 500));
+          break;
+        case 'emit':
+          h.onEmit(m.data);
+          break;
+        case 'picked':
+          h.onPicked?.(m.anchor);
+          break;
+        case 'pick-cancel':
+          h.onPickCancel?.();
+          break;
+        case 'wheel': {
+          // Frame-internal CSS px → window px: the frame is scaled by the canvas zoom.
+          const r = frame.getBoundingClientRect();
+          const scale = frame.offsetWidth ? r.width / frame.offsetWidth : 1;
+          h.onZoomWheel(num(m.deltaY), r.left + num(m.x) * scale, r.top + num(m.y) * scale);
+          break;
+        }
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
+  useEffect(() => {
+    ref.current?.contentWindow?.postMessage({ __tandem: 1, type: 'pick', on: !!picking }, '*');
+  }, [picking]);
+
+  return (
+    <iframe
+      ref={ref}
+      src={src}
+      title={title}
+      sandbox="allow-scripts"
+      referrerPolicy="no-referrer"
+      className="block h-full w-full border-0 bg-transparent"
+      style={{ pointerEvents: inert ? 'none' : 'auto', colorScheme: 'normal' }}
+    />
+  );
+}

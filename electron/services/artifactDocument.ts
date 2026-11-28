@@ -1,0 +1,177 @@
+// Builds the document an HTML artifact runs in, and the policy around it.
+//
+// Artifacts load from `tandem-artifact://doc/<ws>/<board>/<artifact>/v<n>` into
+// an <iframe sandbox="allow-scripts"> (opaque origin: no access to the app, its
+// storage or IPC). The protocol handler adds ARTIFACT_CSP as a response header,
+// so nothing inside the artifact can loosen it:
+//   - inline and eval'd script allowed (it's the artifact's own code)
+//   - libraries and styles only from a few well-known CDNs
+//   - no fetch/XHR/WebSocket, no nested frames, no form posts, no <base>
+//
+// A small bridge script is injected first. It talks to the canvas with
+// postMessage; the canvas only trusts messages whose `source` is the frame.
+
+export const ARTIFACT_SCHEME = 'tandem-artifact';
+const HOST = 'doc';
+
+export const CDN_ALLOWLIST = [
+  'https://cdn.jsdelivr.net',
+  'https://unpkg.com',
+  'https://cdnjs.cloudflare.com',
+  'https://esm.sh',
+];
+
+export const ARTIFACT_CSP = [
+  "default-src 'none'",
+  `script-src 'unsafe-inline' 'unsafe-eval' blob: ${CDN_ALLOWLIST.join(' ')}`,
+  `style-src 'unsafe-inline' ${CDN_ALLOWLIST.join(' ')} https://fonts.googleapis.com`,
+  `font-src data: ${CDN_ALLOWLIST.join(' ')} https://fonts.gstatic.com`,
+  'img-src data: blob: https:',
+  'media-src data: blob:',
+  "connect-src 'none'",
+  "frame-src 'none'",
+  "worker-src blob:",
+  "form-action 'none'",
+  "base-uri 'none'",
+].join('; ');
+
+export interface ArtifactRef {
+  workspaceId: string;
+  boardId: string;
+  artifactId: string;
+  version: number;
+}
+
+export function artifactUrl(r: ArtifactRef): string {
+  const seg = [r.workspaceId, r.boardId, r.artifactId].map(encodeURIComponent).join('/');
+  return `${ARTIFACT_SCHEME}://${HOST}/${seg}/v${r.version}`;
+}
+
+/** Parses an artifact URL; returns null for anything malformed. Ids are validated again by the store. */
+export function parseArtifactUrl(raw: string): ArtifactRef | null {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== `${ARTIFACT_SCHEME}:` || u.hostname !== HOST) return null;
+  const parts = u.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+  if (parts.length !== 4) return null;
+  const m = /^v([1-9][0-9]{0,8})$/.exec(parts[3]);
+  if (!m) return null;
+  return { workspaceId: parts[0], boardId: parts[1], artifactId: parts[2], version: Number(m[1]) };
+}
+
+// Runs inside the artifact. Kept dependency-free and small; it must not break
+// whatever the artifact does, so every hook is defensive.
+const BRIDGE = String.raw`(() => {
+  const post = (type, data) => { try { parent.postMessage(Object.assign({ __tandem: 1, type }, data), '*'); } catch {} };
+  window.tandem = Object.freeze({ emit: (data) => post('emit', { data: JSON.parse(JSON.stringify(data ?? null)) }) });
+
+  addEventListener('error', (e) => post('error', { message: String(e.message || 'Script error'), line: e.lineno || 0 }));
+  addEventListener('unhandledrejection', (e) => post('error', { message: 'Unhandled promise rejection: ' + String(e.reason && e.reason.message || e.reason) }));
+
+  // Content size, so the canvas can offer "fit to content".
+  let last = '';
+  const report = () => {
+    const d = document.documentElement, b = document.body;
+    const w = Math.max(d.scrollWidth, b ? b.scrollWidth : 0), h = Math.max(d.scrollHeight, b ? b.scrollHeight : 0);
+    const key = w + 'x' + h;
+    if (key !== last) { last = key; post('size', { w, h }); }
+  };
+  addEventListener('load', report);
+  if (typeof ResizeObserver === 'function') new ResizeObserver(report).observe(document.documentElement);
+
+  // Clicking inside an artifact selects its card.
+  addEventListener('pointerdown', () => post('focus', {}), true);
+
+  // Ctrl/Cmd + wheel zooms the canvas, not the artifact.
+  addEventListener('wheel', (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    e.preventDefault();
+    post('wheel', { deltaY: e.deltaY, x: e.clientX, y: e.clientY });
+  }, { passive: false, capture: true });
+
+  // Pick mode: hover highlights an element, click reports where it is.
+  let picking = false, hl = null, target = null;
+  const cssPath = (el) => {
+    if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) return '#' + CSS.escape(el.id);
+    const parts = [];
+    for (let n = el; n && n.nodeType === 1 && n !== document.documentElement; n = n.parentElement) {
+      if (n.id && document.querySelectorAll('#' + CSS.escape(n.id)).length === 1) { parts.unshift('#' + CSS.escape(n.id)); break; }
+      let i = 1;
+      for (let s = n.previousElementSibling; s; s = s.previousElementSibling) if (s.tagName === n.tagName) i++;
+      parts.unshift(n.tagName.toLowerCase() + ':nth-of-type(' + i + ')');
+    }
+    return parts.join(' > ');
+  };
+  const move = (e) => {
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    if (!el || el === hl) return;
+    target = el;
+    const r = el.getBoundingClientRect();
+    Object.assign(hl.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+  };
+  const click = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (!target) return;
+    const r = target.getBoundingClientRect();
+    post('picked', { anchor: {
+      selector: cssPath(target),
+      textQuote: (target.innerText || target.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 200),
+      rect: { x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height },
+    } });
+    setPick(false);
+  };
+  const key = (e) => { if (e.key === 'Escape') { setPick(false); post('pick-cancel', {}); } };
+  const setPick = (on) => {
+    if (on === picking) return;
+    picking = on;
+    if (on) {
+      hl = document.createElement('div');
+      hl.setAttribute('data-tandem-highlight', '');
+      Object.assign(hl.style, { position: 'fixed', pointerEvents: 'none', zIndex: 2147483647, outline: '2px solid #d4a017', background: 'rgba(212,160,23,.12)', borderRadius: '3px', transition: 'all .06s' });
+      document.documentElement.appendChild(hl);
+      addEventListener('mousemove', move, true); addEventListener('click', click, true); addEventListener('keydown', key, true);
+      document.documentElement.style.cursor = 'crosshair';
+    } else {
+      hl && hl.remove(); hl = null; target = null;
+      removeEventListener('mousemove', move, true); removeEventListener('click', click, true); removeEventListener('keydown', key, true);
+      document.documentElement.style.cursor = '';
+    }
+  };
+  addEventListener('message', (e) => {
+    if (e.source !== parent || !e.data || e.data.__tandem !== 1) return;
+    if (e.data.type === 'pick') setPick(!!e.data.on);
+  });
+})();`;
+
+/** Default look for fragments (full documents bring their own). Matches the app's card surface. */
+const FRAGMENT_STYLE = `html{color-scheme:dark}body{margin:0;padding:16px;font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;background:#1d222a;color:#c9d0da}`;
+
+function escapeScriptClose(js: string): string {
+  return js.replace(/<\/script/gi, '<\\/script');
+}
+
+/** Wraps artifact source into a full document with the bridge injected before any artifact code. */
+export function buildArtifactDocument(source: string): string {
+  const bridge = `<script>${escapeScriptClose(BRIDGE)}</script>`;
+  const head = /<head(\s[^>]*)?>/i.exec(source);
+  if (head) {
+    const at = head.index + head[0].length;
+    return source.slice(0, at) + bridge + source.slice(at);
+  }
+  const html = /<html(\s[^>]*)?>/i.exec(source);
+  if (html) {
+    const at = html.index + html[0].length;
+    return source.slice(0, at) + `<head>${bridge}</head>` + source.slice(at);
+  }
+  return `<!doctype html><html><head><meta charset="utf-8">${bridge}<style>${FRAGMENT_STYLE}</style></head><body>${source}</body></html>`;
+}
+
+/** Shown in place of an artifact that can't be loaded. */
+export function errorDocument(message: string): string {
+  const safe = message.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+  return `<!doctype html><meta charset="utf-8"><style>${FRAGMENT_STYLE}body{color:#d45c3c}</style><p>${safe}</p>`;
+}

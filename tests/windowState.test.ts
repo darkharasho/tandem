@@ -1,0 +1,39 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { defaultBounds, isVisibleOn, loadWindowState, saveWindowState } from '../electron/services/windowState';
+
+const area = { x: 0, y: 0, width: 2560, height: 1400 };
+const tmp: string[] = [];
+afterEach(() => tmp.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+
+describe('window state', () => {
+  it('opens large and centred on first run', () => {
+    expect(defaultBounds(area)).toEqual({ width: 2355, height: 1288, x: 103, y: 56 });
+  });
+
+  it('respects the work-area offset and never exceeds it', () => {
+    const small = { x: 100, y: 30, width: 800, height: 500 };
+    expect(defaultBounds(small)).toEqual({ x: 100, y: 30, width: 800, height: 500 });
+  });
+
+  it('only restores bounds that are mostly on a display', () => {
+    expect(isVisibleOn({ x: 100, y: 100, width: 1200, height: 800 }, [area])).toBe(true);
+    expect(isVisibleOn({ x: 2500, y: 100, width: 1200, height: 800 }, [area])).toBe(false);
+    expect(isVisibleOn({ x: 2500, y: 100, width: 1200, height: 800 }, [area, { x: 2560, y: 0, width: 1920, height: 1080 }])).toBe(true);
+  });
+
+  it('round-trips and rejects junk', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tandem-win-'));
+    tmp.push(dir);
+    const file = path.join(dir, 'w.json');
+    expect(loadWindowState(file)).toBeNull();
+    saveWindowState(file, { bounds: { x: 1, y: 2, width: 1500, height: 900 }, maximized: true });
+    expect(loadWindowState(file)).toEqual({ bounds: { x: 1, y: 2, width: 1500, height: 900 }, maximized: true });
+    fs.writeFileSync(file, '{"bounds":{"x":0,"y":0,"width":10,"height":10}}');
+    expect(loadWindowState(file)).toBeNull();
+    fs.writeFileSync(file, 'nope');
+    expect(loadWindowState(file)).toBeNull();
+  });
+});

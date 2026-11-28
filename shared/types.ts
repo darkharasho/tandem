@@ -1,7 +1,4 @@
 // Data model shared by the main process (which owns the files) and the renderer.
-// Phase 1 only stores workspaces and boards; artifacts and notes get fleshed out
-// in later phases, but the board file already reserves their arrays so the
-// on-disk format doesn't need a migration when they land.
 
 export const SCHEMA_VERSION = 1;
 
@@ -39,10 +36,48 @@ export interface Board {
   createdAt: string;
   updatedAt: string;
   viewport: Viewport;
-  /** Filled in by Phase 2 (canvas + artifacts). */
-  artifacts: unknown[];
+  artifacts: Artifact[];
   /** Filled in by Phase 4 (anchored notes). */
   notes: unknown[];
+}
+
+export type ArtifactKind = 'html' | 'markdown' | 'mermaid';
+
+export const ARTIFACT_EXT: Record<ArtifactKind, string> = { html: 'html', markdown: 'md', mermaid: 'mmd' };
+
+/** Position and size in world (canvas) coordinates. */
+export interface Frame {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Artifact metadata, kept in board.json. The source itself lives next to it as
+ * one file per version (artifacts/<id>/v<n>.<ext>), so history is free.
+ */
+export interface Artifact extends Frame {
+  id: string;
+  kind: ArtifactKind;
+  title: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NewArtifact {
+  kind: ArtifactKind;
+  title: string;
+  source: string;
+  frame: Frame;
+}
+
+/** Where a pick-mode click landed inside an HTML artifact (used by anchored notes). */
+export interface PickedAnchor {
+  selector: string;
+  textQuote: string;
+  rect: { x: number; y: number; w: number; h: number };
 }
 
 /** The API the preload script exposes on `window.tandem`. */
@@ -62,5 +97,15 @@ export interface TandemApi {
     rename(workspaceId: string, boardId: string, name: string): Promise<Board>;
     remove(workspaceId: string, boardId: string): Promise<Workspace>;
     saveViewport(workspaceId: string, boardId: string, viewport: Viewport): Promise<void>;
+  };
+  artifacts: {
+    create(workspaceId: string, boardId: string, input: NewArtifact): Promise<Artifact>;
+    source(workspaceId: string, boardId: string, artifactId: string, version?: number): Promise<string>;
+    updateSource(workspaceId: string, boardId: string, artifactId: string, source: string): Promise<Artifact>;
+    rename(workspaceId: string, boardId: string, artifactId: string, title: string): Promise<Artifact>;
+    setFrames(workspaceId: string, boardId: string, frames: Record<string, Frame>): Promise<void>;
+    remove(workspaceId: string, boardId: string, artifactIds: string[]): Promise<void>;
+    /** URL of the sandboxed document for an HTML artifact version. */
+    url(workspaceId: string, boardId: string, artifactId: string, version: number): string;
   };
 }

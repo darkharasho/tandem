@@ -133,8 +133,8 @@ describe('boards', () => {
   it('rejects a bad viewport', async () => {
     const ws = await store.create('W');
     const id = ws.boards[0].id;
-    expect(() => store.saveViewport(ws.id, id, { x: NaN, y: 0, zoom: 1 })).toThrow(StoreError);
-    expect(() => store.saveViewport(ws.id, id, { x: 0, y: 0, zoom: 0 })).toThrow(StoreError);
+    await expect(store.saveViewport(ws.id, id, { x: NaN, y: 0, zoom: 1 })).rejects.toBeInstanceOf(StoreError);
+    await expect(store.saveViewport(ws.id, id, { x: 0, y: 0, zoom: 0 })).rejects.toBeInstanceOf(StoreError);
   });
 
   it('leaves no temp files behind', async () => {
@@ -142,5 +142,88 @@ describe('boards', () => {
     await store.saveViewport(ws.id, ws.boards[0].id, { x: 1, y: 1, zoom: 1 });
     const files = await fs.readdir(path.join(root, ws.id, 'boards', ws.boards[0].id));
     expect(files).toEqual(['board.json']);
+  });
+});
+
+describe('artifacts', () => {
+  const frame = { x: 10, y: 20, w: 400, h: 300 };
+
+  async function setup() {
+    const ws = await store.create('W');
+    return { ws: ws.id, board: ws.boards[0].id };
+  }
+
+  it('creates an artifact with metadata in board.json and source in v1', async () => {
+    const { ws, board } = await setup();
+    const a = await store.createArtifact(ws, board, { kind: 'html', title: 'Counter', source: '<b>hi</b>', frame });
+    expect(a).toMatchObject({ kind: 'html', title: 'Counter', version: 1, ...frame });
+    expect((await store.getBoard(ws, board)).artifacts).toEqual([a]);
+    const file = path.join(root, ws, 'boards', board, 'artifacts', a.id, 'v1.html');
+    expect(await fs.readFile(file, 'utf8')).toBe('<b>hi</b>');
+  });
+
+  it('uses the right extension per kind', async () => {
+    const { ws, board } = await setup();
+    const md = await store.createArtifact(ws, board, { kind: 'markdown', title: 'Note', source: '# hi', frame });
+    const mm = await store.createArtifact(ws, board, { kind: 'mermaid', title: 'Flow', source: 'graph TD; A-->B', frame });
+    const dir = path.join(root, ws, 'boards', board, 'artifacts');
+    expect(await fs.readdir(path.join(dir, md.id))).toEqual(['v1.md']);
+    expect(await fs.readdir(path.join(dir, mm.id))).toEqual(['v1.mmd']);
+  });
+
+  it('keeps every version when the source changes', async () => {
+    const { ws, board } = await setup();
+    const a = await store.createArtifact(ws, board, { kind: 'html', title: 'A', source: 'one', frame });
+    const b = await store.updateArtifactSource(ws, board, a.id, 'two');
+    expect(b.version).toBe(2);
+    expect((await store.readArtifactSource(ws, board, a.id)).source).toBe('two');
+    expect((await store.readArtifactSource(ws, board, a.id, 1)).source).toBe('one');
+    await expect(store.readArtifactSource(ws, board, a.id, 3)).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('clamps frames to sane sizes and rounds them', async () => {
+    const { ws, board } = await setup();
+    const a = await store.createArtifact(ws, board, { kind: 'html', title: 'A', source: '', frame: { x: 1.4, y: 2.6, w: 5, h: 99999 } });
+    expect(a).toMatchObject({ x: 1, y: 3, w: 80, h: 8000 });
+  });
+
+  it('rejects bad input', async () => {
+    const { ws, board } = await setup();
+    await expect(store.createArtifact(ws, board, { kind: 'toString' as never, title: 'A', source: '', frame })).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(store.createArtifact(ws, board, { kind: 'exe' as never, title: 'A', source: '', frame })).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(store.createArtifact(ws, board, { kind: 'html', title: 'A', source: '', frame: { ...frame, x: NaN } })).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(store.createArtifact(ws, board, { kind: 'html', title: 'A', source: 'x'.repeat(2 * 1024 * 1024 + 1), frame })).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(store.readArtifactSource(ws, board, '../../x')).rejects.toMatchObject({ code: 'invalid_id' });
+  });
+
+  it('moves several artifacts at once without touching updatedAt', async () => {
+    const { ws, board } = await setup();
+    const a = await store.createArtifact(ws, board, { kind: 'html', title: 'A', source: '', frame });
+    const b = await store.createArtifact(ws, board, { kind: 'html', title: 'B', source: '', frame });
+    const before = await store.getBoard(ws, board);
+    await store.setArtifactFrames(ws, board, { [a.id]: { x: 100, y: 100, w: 200, h: 200 }, [b.id]: { x: -50, y: 0, w: 300, h: 300 } });
+    const after = await store.getBoard(ws, board);
+    expect(after.artifacts.map(({ x, y, w, h }) => ({ x, y, w, h }))).toEqual([
+      { x: 100, y: 100, w: 200, h: 200 },
+      { x: -50, y: 0, w: 300, h: 300 },
+    ]);
+    expect(after.updatedAt).toBe(before.updatedAt);
+  });
+
+  it('renames', async () => {
+    const { ws, board } = await setup();
+    const a = await store.createArtifact(ws, board, { kind: 'html', title: 'A', source: '', frame });
+    expect((await store.renameArtifact(ws, board, a.id, 'Better')).title).toBe('Better');
+    expect((await store.getBoard(ws, board)).artifacts[0].title).toBe('Better');
+  });
+
+  it('removes artifacts into .trash, keeping the rest', async () => {
+    const { ws, board } = await setup();
+    const a = await store.createArtifact(ws, board, { kind: 'html', title: 'A', source: 'a', frame });
+    const b = await store.createArtifact(ws, board, { kind: 'html', title: 'B', source: 'b', frame });
+    await store.removeArtifacts(ws, board, [a.id, 'not-here']);
+    expect((await store.getBoard(ws, board)).artifacts.map((x) => x.id)).toEqual([b.id]);
+    const trash = await fs.readdir(path.join(root, '.trash'));
+    expect(trash.some((t) => t.includes(a.id))).toBe(true);
   });
 });
