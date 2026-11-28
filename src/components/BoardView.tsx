@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Artifact, Board, BoardItem, Frame, ItemPatch, Viewport } from '../../shared/types';
-import { isFramed, ITEM_MIN, STICKY_MIN } from '../../shared/items';
+import { isFramed, ITEM_MIN, mergeItemReply, STICKY_MIN } from '../../shared/items';
 import { wheelZoomFactor } from '../lib/viewport';
 import { fitFrame, growFrame, moveFrames, placeNew, pressSelection, raiseOrder, resizeFrame, zIndexOf, type Edge } from '../lib/frames';
 import type { Sample } from '../lib/samples';
@@ -15,6 +15,7 @@ import { notes, useNotes } from '../lib/notesStore';
 const api = window.tandem;
 const DRAG_SLOP = 3;
 const ORDER_SAVE_MS = 400;
+const STICKY_SIZE = { w: 200, h: 200 };
 
 /** Swaps in the given items by id; with `add`, ones not on the list are appended. */
 function mergeItems(list: BoardItem[], updates: BoardItem[], add = false): BoardItem[] {
@@ -62,6 +63,11 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
     return () => notes.load('', []);
   }, [noteKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const [selection, setSelection] = useState<string[]>([]);
+  // The sticky being typed in. Editing ends once it isn't selected (another press, deleted…).
+  const [editingId, setEditingId] = useState<string | null>(null);
+  useEffect(() => {
+    if (editingId && !selection.includes(editingId)) setEditingId(null);
+  }, [editingId, selection]);
   // Cards fit themselves once their content has a size: new ones exactly,
   // ones the agent just revised by growing taller if they need to.
   const [fits, setFits] = useState<Record<string, FitRequest>>({});
@@ -130,6 +136,19 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
       onBoardChange((b) => ({ ...b, artifacts: [...b.artifacts, a] }));
       requestFit(a.id, 'exact');
       setSelection([a.id]);
+    } catch (err) {
+      onError(err);
+    }
+  };
+
+  /** The Sticky tool's click: a new sticky centred there, selected and open for typing. */
+  const placeSticky = async (at: { x: number; y: number }) => {
+    tools.set('select');
+    try {
+      const s = await api.items.create(workspaceId, board.id, { type: 'sticky', color: 'yellow', frame: placeNew(at, STICKY_SIZE, 0) });
+      onBoardChange((b) => (b.items.some((i) => i.id === s.id) ? b : { ...b, items: [...b.items, s] }));
+      setSelection([s.id]);
+      setEditingId(s.id);
     } catch (err) {
       onError(err);
     }
@@ -241,12 +260,17 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
       panAnywhere={panning}
       cursorClass={tool === 'sticky' || tool === 'shape' || tool === 'arrow' ? 'cursor-crosshair' : 'cursor-default'}
       controlRef={controls}
-      onBackgroundPointerDown={() => {
+      onBackgroundPointerDown={(e) => {
         setSelection([]);
         const s = notes.get();
         if (s.placing) notes.setPlacing(false);
         else if (s.draft) notes.startDraft(null);
         else if (s.openId) notes.open(null);
+        const at = controls.current?.clientToWorld(e.clientX, e.clientY);
+        if (e.button === 0 && tools.get().tool === 'sticky' && at) {
+          e.preventDefault(); // place, don't pan
+          void placeSticky(at);
+        }
       }}
       overlay={
         <>
@@ -276,6 +300,8 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
         onError={onError}
         controls={controls}
         fits={fits}
+        editingId={editingId}
+        setEditingId={setEditingId}
       />
     </BoardCanvas>
   );
@@ -291,6 +317,8 @@ interface LayerProps {
   onError: (err: unknown) => void;
   controls: React.RefObject<CanvasControls | null>;
   fits: Record<string, FitRequest>;
+  editingId: string | null;
+  setEditingId: (id: string | null) => void;
 }
 
 /**
@@ -319,7 +347,7 @@ function useOrderSaver(workspaceId: string, boardId: string, onError: (err: unkn
 }
 
 /** Artifacts and items share one selection, drag loop and saved stacking order. */
-function BoardLayer({ workspaceId, board, selection, setSelection, onBoardChange, onRemove, onError, controls, fits }: LayerProps) {
+function BoardLayer({ workspaceId, board, selection, setSelection, onBoardChange, onRemove, onError, controls, fits, editingId, setEditingId }: LayerProps) {
   const zoom = useCanvasZoom();
   const placing = useNotes((s) => s.placing);
   const [live, setLive] = useState<Record<string, Frame> | null>(null);
@@ -350,6 +378,22 @@ function BoardLayer({ workspaceId, board, selection, setSelection, onBoardChange
     [onBoardChange, saveOrder],
   );
 
+  // Per-item local edit counters. A store reply only replaces items nobody has
+  // edited since its request went out; otherwise the local copy wins.
+  const edits = useRef<Record<string, number>>({});
+  const sendItemPatches = useCallback(
+    (boardId: string, patches: Record<string, ItemPatch>) => {
+      const seq: Record<string, number> = {};
+      for (const id of Object.keys(patches)) seq[id] = edits.current[id] = (edits.current[id] ?? 0) + 1;
+      const stale = (id: string) => id in seq && edits.current[id] !== seq[id];
+      api.items
+        .update(workspaceId, boardId, patches)
+        .then((updated) => onBoardChange((x) => ({ ...x, items: mergeItemReply(x.items, updated, stale) })))
+        .catch(onError);
+    },
+    [workspaceId, onBoardChange, onError],
+  );
+
   /** Writes moved/resized frames: artifacts via setFrames, items as `{ frame }` patches. */
   const commitFrames = useCallback(
     (frames: Record<string, Frame>) => {
@@ -367,30 +411,33 @@ function BoardLayer({ workspaceId, board, selection, setSelection, onBoardChange
         items: x.items.map((i) => (isFramed(i) && frames[i.id] ? { ...i, ...frames[i.id] } : i)),
       }));
       if (Object.keys(artifactFrames).length) api.artifacts.setFrames(workspaceId, b.id, artifactFrames).catch(onError);
-      if (Object.keys(patches).length) {
-        api.items
-          .update(workspaceId, b.id, patches)
-          .then((updated) => onBoardChange((x) => ({ ...x, items: mergeItems(x.items, updated) })))
-          .catch(onError);
-      }
+      if (Object.keys(patches).length) sendItemPatches(b.id, patches);
     },
-    [workspaceId, onBoardChange, onError],
+    [workspaceId, onBoardChange, onError, sendItemPatches],
   );
 
   /** A non-frame item edit (text, colour, done…): optimistic, then the store's copy. */
   const onItemChange = useCallback(
     (id: string, patch: ItemPatch) => {
+      // e.g. a debounced text save landing after the AI deleted the sticky.
+      if (!cur.current.board.items.some((i) => i.id === id)) return;
       const { frame, ...rest } = patch;
       onBoardChange((x) => ({
         ...x,
         items: x.items.map((i) => (i.id === id ? ({ ...i, ...rest, ...(frame && isFramed(i) ? frame : {}) } as BoardItem) : i)),
       }));
-      api.items
-        .update(workspaceId, cur.current.board.id, { [id]: patch })
-        .then((updated) => onBoardChange((x) => ({ ...x, items: mergeItems(x.items, updated) })))
-        .catch(onError);
+      sendItemPatches(cur.current.board.id, { [id]: patch });
     },
-    [workspaceId, onBoardChange, onError],
+    [onBoardChange, sendItemPatches],
+  );
+
+  /** Double-click (or a new sticky) opens a sticky's text; not while picking a note spot. */
+  const onEditingChange = useCallback(
+    (id: string | null) => {
+      if (id && (notes.get().placing || cur.current.board.items.find((i) => i.id === id)?.type !== 'sticky')) return;
+      setEditingId(id);
+    },
+    [setEditingId],
   );
 
   const select = useCallback(
@@ -456,11 +503,16 @@ function BoardLayer({ workspaceId, board, selection, setSelection, onBoardChange
     [gesture],
   );
 
-  /** Pressing an item selects it (shift toggles) and drags the selection with it. */
+  /**
+   * Pressing an item selects it (shift toggles) and drags the selection with it.
+   * In note pick mode it does nothing: notes pin to cards, and the press mustn't
+   * select or drag an item on the way.
+   */
   const onItemPointerDown = useCallback(
     (e: React.PointerEvent, id: string) => {
       if (e.button !== 0) return;
       e.stopPropagation();
+      if (notes.get().placing) return;
       const group = pressSelection(cur.current.selection, id, e.shiftKey);
       select(id, e.shiftKey);
       if (!group.includes(id)) return; // shift-click that deselected: nothing to drag
@@ -471,6 +523,10 @@ function BoardLayer({ workspaceId, board, selection, setSelection, onBoardChange
 
   const onItemResizePointerDown = useCallback(
     (e: React.PointerEvent, id: string, edge: Edge) => {
+      if (notes.get().placing) {
+        e.stopPropagation();
+        return;
+      }
       const item = cur.current.board.items.find((i) => i.id === id);
       const min = item?.type === 'sticky' ? STICKY_MIN : ITEM_MIN;
       gesture(e, [id], (dx, dy, start) => ({ [id]: resizeFrame(start[id], edge, dx, dy, min) }));
@@ -555,6 +611,8 @@ function BoardLayer({ workspaceId, board, selection, setSelection, onBoardChange
         onPointerDown={onItemPointerDown}
         onResizePointerDown={onItemResizePointerDown}
         onChange={onItemChange}
+        editingId={editingId}
+        onEditingChange={onEditingChange}
       />
     </>
   );

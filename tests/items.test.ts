@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrowPoints, diffItems, mergeItemChanges, nearestTo, resolveEnd } from '../shared/items';
+import { arrowPoints, diffItems, mergeItemChanges, mergeItemReply, nearestTo, resolveEnd } from '../shared/items';
 import type { StickyItem } from '../shared/types';
 
 const sticky = (id: string, text = 'hi', updatedAt = 't1'): StickyItem => ({
@@ -76,5 +76,21 @@ describe('mergeItemChanges', () => {
   });
   it('handles no previous', () => {
     expect(mergeItemChanges(undefined, [{ id: 'a', before: null }])).toEqual([{ id: 'a', before: null }]);
+  });
+});
+
+describe('mergeItemReply', () => {
+  const local = [sticky('a', 'typed more', 't1'), sticky('b', 'b', 't1'), sticky('c', 'c', 't1')];
+  it('takes the reply for items not edited since the request', () => {
+    const out = mergeItemReply(local, [sticky('b', 'B!', 't2')], () => false);
+    expect(out).toEqual([local[0], sticky('b', 'B!', 't2'), local[2]]);
+  });
+  it('keeps the local copy of an item edited since, taking only updatedAt', () => {
+    const out = mergeItemReply(local, [{ ...sticky('a', 'typed', 't2'), x: 99 }], (id) => id === 'a');
+    expect(out[0]).toEqual(sticky('a', 'typed more', 't2'));
+  });
+  it('ignores reply items that are no longer on the board', () => {
+    const out = mergeItemReply(local, [sticky('gone', 'x', 't2')], () => false);
+    expect(out).toEqual(local);
   });
 });

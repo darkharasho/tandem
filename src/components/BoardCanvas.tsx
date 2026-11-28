@@ -11,6 +11,8 @@ export interface CanvasControls {
   pan(dx: number, dy: number): void;
   /** The world point at the centre of the visible canvas. */
   worldCenter(): { x: number; y: number };
+  /** The world point under a client (window) point. */
+  clientToWorld(clientX: number, clientY: number): { x: number; y: number };
   /** Smoothly brings a world rect into view (no-op if it's already visible). */
   reveal(frame: Frame): void;
   /** Current zoom (1 = 100%). */
@@ -32,8 +34,8 @@ interface Props {
   onViewportChange: (vp: Viewport) => void;
   isEmpty: boolean;
   controlRef?: RefObject<CanvasControls | null>;
-  /** Pointer down on empty canvas (e.g. to clear the selection). */
-  onBackgroundPointerDown?: () => void;
+  /** Pointer down on empty canvas (e.g. to clear the selection); preventDefault() to skip panning. */
+  onBackgroundPointerDown?: (e: React.PointerEvent) => void;
   /** Rendered above the canvas, outside the transformed world. */
   overlay?: ReactNode;
   /** Pointer down anywhere (over cards and iframes too) pans; the Hand tool / held Space. */
@@ -110,6 +112,10 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
         const r = ref.current?.getBoundingClientRect();
         return screenToWorld(vpRef.current, (r?.width ?? 0) / 2, (r?.height ?? 0) / 2);
       },
+      clientToWorld(clientX, clientY) {
+        const r = ref.current?.getBoundingClientRect();
+        return screenToWorld(vpRef.current, clientX - (r?.left ?? 0), clientY - (r?.top ?? 0));
+      },
       zoom: () => vpRef.current.zoom,
       zoomBy: (factor) => zoomBy(factor),
       resetZoom: () => zoomBy(1 / vpRef.current.zoom),
@@ -176,7 +182,10 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
     if (e.button !== 0 && e.button !== 1) return;
     // The pan-capture overlay sits over everything while panAnywhere is on.
     if (!panAnywhere && e.target !== e.currentTarget) return;
-    if (!panAnywhere) onBackgroundPointerDown?.();
+    if (!panAnywhere) {
+      onBackgroundPointerDown?.(e);
+      if (e.defaultPrevented) return;
+    }
     drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
     e.currentTarget.setPointerCapture(e.pointerId);
     setPanning(true);

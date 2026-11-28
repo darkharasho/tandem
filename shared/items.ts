@@ -120,3 +120,18 @@ export function mergeItemChanges(prev: ItemChange[] | undefined, next: ItemChang
   }
   return out;
 }
+
+/**
+ * Applies a store reply. An item edited locally since the request went out
+ * (`stale`) keeps its local copy and takes only the server's `updatedAt`, so a
+ * late reply can't roll back newer typing or moves. Ids not in `list` are ignored.
+ */
+export function mergeItemReply(list: BoardItem[], reply: BoardItem[], stale: (id: string) => boolean): BoardItem[] {
+  if (reply.length === 0) return list;
+  const byId = new Map(reply.map((i) => [i.id, i]));
+  return list.map((i) => {
+    const r = byId.get(i.id);
+    if (!r) return i;
+    return stale(i.id) ? { ...i, updatedAt: r.updatedAt } : r;
+  });
+}
