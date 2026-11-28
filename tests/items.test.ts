@@ -1,0 +1,80 @@
+import { describe, expect, it } from 'vitest';
+import { arrowPoints, diffItems, mergeItemChanges, nearestTo, resolveEnd } from '../shared/items';
+import type { StickyItem } from '../shared/types';
+
+const sticky = (id: string, text = 'hi', updatedAt = 't1'): StickyItem => ({
+  id, type: 'sticky', text, color: 'yellow', x: 0, y: 0, w: 200, h: 200, by: 'you', createdAt: 't0', updatedAt,
+});
+
+describe('arrowPoints', () => {
+  it('snaps to facing side midpoints horizontally', () => {
+    const r = arrowPoints({ x: 50, y: 50, box: { x: 0, y: 0, w: 100, h: 100 } }, { x: 350, y: 50, box: { x: 300, y: 0, w: 100, h: 100 } });
+    expect(r).toEqual({ a: { x: 100, y: 50 }, b: { x: 300, y: 50 } });
+  });
+  it('snaps vertically', () => {
+    const r = arrowPoints({ x: 50, y: 50, box: { x: 0, y: 0, w: 100, h: 100 } }, { x: 50, y: 350, box: { x: 0, y: 300, w: 100, h: 100 } });
+    expect(r).toEqual({ a: { x: 50, y: 100 }, b: { x: 50, y: 300 } });
+  });
+  it('uses a free end as-is', () => {
+    const r = arrowPoints({ x: 50, y: 50, box: { x: 0, y: 0, w: 100, h: 100 } }, { x: 500, y: 50 });
+    expect(r.a).toEqual({ x: 100, y: 50 });
+    expect(r.b).toEqual({ x: 500, y: 50 });
+  });
+});
+
+describe('resolveEnd', () => {
+  it('flags a missing id', () => {
+    expect(resolveEnd({ id: 'gone' }, () => undefined)).toEqual({ x: 0, y: 0, missing: true });
+  });
+  it('passes a free point through', () => {
+    expect(resolveEnd({ x: 5, y: 6 }, () => undefined)).toEqual({ x: 5, y: 6 });
+  });
+  it('centres on an attached box', () => {
+    const box = { x: 0, y: 0, w: 100, h: 40 };
+    expect(resolveEnd({ id: 'a' }, () => box)).toEqual({ x: 50, y: 20, box });
+  });
+});
+
+describe('nearestTo', () => {
+  const f = { x: 0, y: 0, w: 100, h: 100 };
+  it('picks the closer candidate', () => {
+    expect(nearestTo(f, [
+      { id: 'far', frame: { x: 200, y: 0, w: 50, h: 50 } },
+      { id: 'near', frame: { x: 120, y: 0, w: 50, h: 50 } },
+    ])).toBe('near');
+  });
+  it('returns undefined beyond the radius', () => {
+    expect(nearestTo(f, [{ id: 'a', frame: { x: 251, y: 0, w: 50, h: 50 } }])).toBeUndefined();
+    expect(nearestTo(f, [{ id: 'a', frame: { x: 250, y: 0, w: 50, h: 50 } }])).toBe('a');
+  });
+  it('treats overlap as gap 0', () => {
+    expect(nearestTo(f, [
+      { id: 'a', frame: { x: 110, y: 0, w: 50, h: 50 } },
+      { id: 'overlap', frame: { x: 50, y: 50, w: 50, h: 50 } },
+    ])).toBe('overlap');
+  });
+});
+
+describe('diffItems', () => {
+  it('lists added, removed and changed, not updatedAt-only', () => {
+    const a = sticky('a'); const b = sticky('b'); const c = sticky('c');
+    const before = [a, b, c];
+    const after = [sticky('a', 'hi', 't9'), { ...b, text: 'new' }, sticky('d')];
+    const d = diffItems(before, after);
+    expect(d).toHaveLength(3);
+    expect(d).toContainEqual({ id: 'b', before: b });
+    expect(d).toContainEqual({ id: 'c', before: c });
+    expect(d).toContainEqual({ id: 'd', before: null });
+  });
+});
+
+describe('mergeItemChanges', () => {
+  it('keeps the earliest before per id', () => {
+    const X = sticky('a', 'x'); const Y = sticky('b', 'y');
+    expect(mergeItemChanges([{ id: 'a', before: null }], [{ id: 'a', before: X }, { id: 'b', before: Y }]))
+      .toEqual([{ id: 'a', before: null }, { id: 'b', before: Y }]);
+  });
+  it('handles no previous', () => {
+    expect(mergeItemChanges(undefined, [{ id: 'a', before: null }])).toEqual([{ id: 'a', before: null }]);
+  });
+});

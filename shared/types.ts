@@ -41,6 +41,10 @@ export interface Board {
   artifacts: Artifact[];
   /** Anchored notes pinned to this board's artifacts. */
   notes: Note[];
+  /** Stickies, shapes and arrows. Missing in old board.json files (read as []). */
+  items: BoardItem[];
+  /** Shared stacking order of artifact and item ids, bottom to top; unlisted ids go on top. */
+  order?: string[];
 }
 
 export type ArtifactKind = 'html' | 'markdown' | 'mermaid' | 'diagram' | 'plan';
@@ -53,6 +57,55 @@ export interface Frame {
   y: number;
   w: number;
   h: number;
+}
+
+export type ItemColor = 'yellow' | 'pink' | 'green' | 'blue' | 'purple';
+export type ShapeType = 'rect' | 'ellipse' | 'diamond';
+export type ItemAuthor = 'you' | 'ai';
+
+export const ITEM_COLORS: readonly ItemColor[] = ['yellow', 'pink', 'green', 'blue', 'purple'];
+export const SHAPE_TYPES: readonly ShapeType[] = ['rect', 'ellipse', 'diamond'];
+
+interface ItemBase {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+  by: ItemAuthor;
+  /** Done items stay visible (dimmed) but are no longer sent as direction. */
+  done?: boolean;
+  /** The AI's one-line account of what it did, set when it marks one done. */
+  resolution?: string;
+}
+
+export interface StickyItem extends ItemBase, Frame { type: 'sticky'; text: string; color: ItemColor }
+export interface ShapeItem extends ItemBase, Frame { type: 'shape'; shape: ShapeType; text: string; color: ItemColor }
+
+/** An arrow end is attached to a sticky, shape or artifact id, or free at a world point. */
+export type ArrowEnd = { id: string } | { x: number; y: number };
+export interface ArrowItem extends ItemBase { type: 'arrow'; from: ArrowEnd; to: ArrowEnd; text?: string }
+
+export type BoardItem = StickyItem | ShapeItem | ArrowItem;
+
+export type NewItem =
+  | { type: 'sticky'; text?: string; color?: ItemColor; frame: Frame }
+  | { type: 'shape'; shape: ShapeType; text?: string; color?: ItemColor; frame: Frame }
+  | { type: 'arrow'; from: ArrowEnd; to: ArrowEnd; text?: string };
+
+export interface ItemPatch {
+  text?: string;
+  color?: ItemColor;
+  shape?: ShapeType;
+  frame?: Frame;
+  from?: ArrowEnd;
+  to?: ArrowEnd;
+  done?: boolean;
+  resolution?: string;
+}
+
+/** One item's state before a change (null if it didn't exist), for undo. */
+export interface ItemChange {
+  id: string;
+  before: BoardItem | null;
 }
 
 /**

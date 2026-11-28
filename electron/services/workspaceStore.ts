@@ -309,6 +309,7 @@ export class WorkspaceStore {
       viewport: { x: 0, y: 0, zoom: 1 },
       artifacts: [],
       notes: [],
+      items: [],
     };
   }
 
@@ -333,7 +334,8 @@ export class WorkspaceStore {
     if (board.id !== boardId) throw new StoreError('corrupt', `Board ${boardId} has an unexpected shape`);
     const notes = Array.isArray(board.notes) ? board.notes : [];
     const artifacts = board.artifacts.map((a) => (a.kind === 'plan' && !a.plan ? { ...a, plan: newRun() } : a));
-    return { ...board, notes, artifacts };
+    const items = Array.isArray(board.items) ? board.items : [];
+    return { ...board, notes, items, artifacts };
   }
 
   async renameBoard(wsId: string, boardId: string, name: string): Promise<Board> {
