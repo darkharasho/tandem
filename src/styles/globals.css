@@ -1,0 +1,110 @@
+@import 'tailwindcss';
+
+/* Tokens ported from Sai's globals.css: same surface ladder, borders, gold
+   accent and type scale, so the two apps read as siblings. */
+:root {
+  --surface-0: #090c0e; /* window chrome */
+  --surface-1: #0f1318; /* panels */
+  --surface-2: #161b22; /* cards, inputs */
+  --surface-3: #1d2430; /* menus, popovers */
+  --surface-4: #252d3a; /* hover, selected */
+
+  --canvas-bg: #0b0e12;
+  --canvas-dot: #1f2731;
+
+  --border-hairline: #161f28;
+  --border-subtle: #1e2a38;
+  --border-strong: #2e3d4e;
+
+  --accent: #d4a017;
+  --accent-hover: #f0b820;
+  --accent-2: #d4770c;
+  --accent-dim: rgba(212, 160, 23, 0.12);
+  --accent-rgb: 212, 160, 23;
+
+  --text: #bec6d0;
+  --text-secondary: #8a97a8;
+  --text-muted: #4d5d6d;
+
+  --red: #d45c3c;
+  --green: #2ea87e;
+
+  --font-ui: 'Onest', system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, monospace;
+
+  --titlebar-h: 40px;
+  --rail-w: 360px;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-s0: var(--surface-0);
+  --color-s1: var(--surface-1);
+  --color-s2: var(--surface-2);
+  --color-s3: var(--surface-3);
+  --color-s4: var(--surface-4);
+  --color-hairline: var(--border-hairline);
+  --color-subtle: var(--border-subtle);
+  --color-strong: var(--border-strong);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-dim: var(--accent-dim);
+  --color-fg: var(--text);
+  --color-fg-2: var(--text-secondary);
+  --color-fg-3: var(--text-muted);
+  --color-danger: var(--red);
+  --font-ui: var(--font-ui);
+  --font-mono: var(--font-mono);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--surface-0);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input,
+textarea {
+  user-select: text;
+}
+
+::selection {
+  background: rgba(var(--accent-rgb), 0.3);
+}
+
+:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 1px;
+}
+
+.drag {
+  -webkit-app-region: drag;
+}
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--surface-3);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}

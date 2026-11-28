@@ -1,0 +1,191 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Maximize, Minus, Plus, Sparkles } from 'lucide-react';
+import type { Viewport } from '../../shared/types';
+import { DEFAULT_VIEWPORT, panBy, wheelZoomFactor, zoomAt } from '../lib/viewport';
+
+interface Props {
+  initialViewport: Viewport;
+  onViewportChange: (vp: Viewport) => void;
+  isEmpty: boolean;
+  children?: ReactNode;
+}
+
+const DOT_GAP = 24;
+
+/**
+ * Infinite pan/zoom surface. One transformed layer holds the world (artifacts
+ * arrive in Phase 2); the dot grid is a background that tracks the transform so
+ * it costs nothing to redraw.
+ *
+ *   wheel / trackpad scroll → pan
+ *   ctrl/⌘ + wheel, pinch  → zoom at cursor
+ *   drag empty canvas      → pan
+ *   ⌘/ctrl 0, =, -         → reset / zoom in / zoom out
+ */
+export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, children }: Props) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [vp, setVp] = useState<Viewport>(initialViewport);
+  const [panning, setPanning] = useState(false);
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
+  const onChange = useRef(onViewportChange);
+  onChange.current = onViewportChange;
+  const pending = useRef<Viewport | null>(null);
+
+  // Persist after the user stops moving, not on every frame.
+  useEffect(() => {
+    if (vp === initialViewport) return;
+    pending.current = vp;
+    const t = setTimeout(() => {
+      pending.current = null;
+      onChange.current(vp);
+    }, 400);
+    return () => clearTimeout(t);
+  }, [vp, initialViewport]);
+
+  // The parent keys this component by board, so switching boards unmounts it:
+  // flush a save that hadn't fired yet, or the last pan would be lost.
+  useEffect(
+    () => () => {
+      if (pending.current) onChange.current(pending.current);
+      pending.current = null;
+    },
+    [],
+  );
+
+  const zoomBy = useCallback((factor: number, sx?: number, sy?: number) => {
+    const r = ref.current?.getBoundingClientRect();
+    if (!r) return;
+    setVp((v) => zoomAt(v, v.zoom * factor, sx ?? r.width / 2, sy ?? r.height / 2));
+  }, []);
+
+  // Wheel needs a non-passive listener to stop the page itself zooming.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      if (e.ctrlKey || e.metaKey) {
+        zoomBy(wheelZoomFactor(e.deltaY), e.clientX - r.left, e.clientY - r.top);
+      } else {
+        setVp((v) => panBy(v, -e.deltaX, -e.deltaY));
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [zoomBy]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      if (e.key === '0') setVp(DEFAULT_VIEWPORT);
+      else if (e.key === '=' || e.key === '+') zoomBy(1.2);
+      else if (e.key === '-') zoomBy(1 / 1.2);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [zoomBy]);
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    // Only the background pans; artifacts handle their own pointers.
+    if (e.target !== e.currentTarget || (e.button !== 0 && e.button !== 1)) return;
+    drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setPanning(true);
+  };
+  const onPointerMove = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId) return;
+    const dx = e.clientX - d.x;
+    const dy = e.clientY - d.y;
+    d.x = e.clientX;
+    d.y = e.clientY;
+    setVp((v) => panBy(v, dx, dy));
+  };
+  const endDrag = (e: React.PointerEvent) => {
+    if (drag.current?.id !== e.pointerId) return;
+    drag.current = null;
+    setPanning(false);
+  };
+
+  const gap = DOT_GAP * vp.zoom;
+  const dotsVisible = gap >= 8;
+
+  return (
+    <div className="relative h-full w-full overflow-hidden bg-[var(--canvas-bg)]">
+      <div
+        ref={ref}
+        className={`absolute inset-0 ${panning ? 'cursor-grabbing' : 'cursor-default'}`}
+        style={{
+          backgroundImage: dotsVisible ? 'radial-gradient(circle, var(--canvas-dot) 1px, transparent 1.2px)' : undefined,
+          backgroundSize: `${gap}px ${gap}px`,
+          backgroundPosition: `${vp.x}px ${vp.y}px`,
+        }}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        data-testid="board-canvas"
+      >
+        <div
+          className="pointer-events-none absolute left-0 top-0 origin-top-left"
+          style={{ transform: `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})` }}
+        >
+          <div className="pointer-events-auto">{children}</div>
+        </div>
+      </div>
+
+      {isEmpty && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <div className="flex max-w-sm flex-col items-center gap-3 text-center">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-subtle bg-s2 text-accent">
+              <Sparkles size={20} strokeWidth={1.6} />
+            </div>
+            <div className="text-[15px] font-medium text-fg">An empty board</div>
+            <div className="leading-relaxed text-fg-2">
+              Say what you want to build in the conversation. The AI answers here with live, interactive pieces you can use
+              and pin notes to.
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="absolute bottom-4 left-4 flex items-center gap-0.5 rounded-lg border border-subtle bg-s1/90 p-0.5 backdrop-blur">
+        <ZoomButton label="Zoom out" onClick={() => zoomBy(1 / 1.2)}>
+          <Minus size={14} />
+        </ZoomButton>
+        <button
+          className="no-drag h-7 min-w-[52px] rounded-md px-1.5 font-mono text-[11px] text-fg-2 hover:bg-s4 hover:text-fg"
+          onClick={() => setVp((v) => ({ ...v, zoom: 1 }))}
+          title="Reset zoom to 100%"
+        >
+          {Math.round(vp.zoom * 100)}%
+        </button>
+        <ZoomButton label="Zoom in" onClick={() => zoomBy(1.2)}>
+          <Plus size={14} />
+        </ZoomButton>
+        <div className="mx-0.5 h-4 w-px bg-subtle" />
+        <ZoomButton label="Back to origin (Ctrl+0)" onClick={() => setVp(DEFAULT_VIEWPORT)}>
+          <Maximize size={13} />
+        </ZoomButton>
+      </div>
+    </div>
+  );
+}
+
+function ZoomButton({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      className="flex h-7 w-7 items-center justify-center rounded-md text-fg-2 hover:bg-s4 hover:text-fg"
+      onClick={onClick}
+      title={label}
+      aria-label={label}
+    >
+      {children}
+    </button>
+  );
+}
