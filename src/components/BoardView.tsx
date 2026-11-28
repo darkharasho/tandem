@@ -1,17 +1,35 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Artifact, Board, Frame, Viewport } from '../../shared/types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Artifact, Board, BoardItem, Frame, ItemPatch, Viewport } from '../../shared/types';
+import { isFramed, ITEM_MIN, STICKY_MIN } from '../../shared/items';
 import { wheelZoomFactor } from '../lib/viewport';
-import { fitFrame, growFrame, moveFrames, placeNew, pressSelection, resizeFrame, type Edge } from '../lib/frames';
+import { fitFrame, growFrame, moveFrames, placeNew, pressSelection, raiseOrder, resizeFrame, zIndexOf, type Edge } from '../lib/frames';
 import type { Sample } from '../lib/samples';
 import { ArtifactCard, CHROME_H, type FitMode, type FitRequest } from './artifacts/ArtifactCard';
 import type { CanvasWheel } from './artifacts/HtmlArtifact';
 import { BoardCanvas, useCanvasZoom, type CanvasControls } from './BoardCanvas';
+import { ItemLayer } from './items/ItemLayer';
 import { Toolbar } from './Toolbar';
 import { isPanning, spacePans, toolForKey, tools, useTool } from '../lib/toolStore';
 import { notes, useNotes } from '../lib/notesStore';
 
 const api = window.tandem;
 const DRAG_SLOP = 3;
+const ORDER_SAVE_MS = 400;
+
+/** Swaps in the given items by id; with `add`, ones not on the list are appended. */
+function mergeItems(list: BoardItem[], updates: BoardItem[], add = false): BoardItem[] {
+  if (updates.length === 0) return list;
+  const byId = new Map(updates.map((i) => [i.id, i]));
+  const out = list.map((i) => byId.get(i.id) ?? i);
+  if (add) {
+    const have = new Set(list.map((i) => i.id));
+    for (const i of updates) if (!have.has(i.id)) out.push(i);
+  }
+  return out;
+}
+
+/** Every artifact and item id on the board, artifacts first (the default stacking for unordered ids). */
+const allIds = (b: Board) => [...b.artifacts.map((a) => a.id), ...b.items.map((i) => i.id)];
 
 /** Dispatch on window with `{ artifactId }` to select an artifact and bring it into view. */
 export const REVEAL_EVENT = 'tandem:reveal';
@@ -74,6 +92,10 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
           notes.removeForArtifacts(`${workspaceId}/${board.id}`, e.ids);
         } else if (e.type === 'note') {
           notes.upsert(`${workspaceId}/${board.id}`, e.note);
+        } else if (e.type === 'items') {
+          const gone = new Set(e.removed ?? []);
+          onBoardChange((b) => ({ ...b, items: mergeItems(b.items, e.items, true).filter((i) => !gone.has(i.id)) }));
+          if (gone.size) setSelection((sel) => sel.filter((id) => !gone.has(id)));
         }
       }),
     [workspaceId, board.id, onBoardChange, requestFit],
@@ -113,14 +135,30 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
     }
   };
 
+  /** Removes artifacts (to .trash) and items in one go; arrows left dangling come back with free ends. */
   const remove = useCallback(
     (ids: string[]) => {
       if (ids.length === 0) return;
+      const itemIds = new Set(boardRef.current.items.map((i) => i.id));
+      const artifactIds = ids.filter((id) => !itemIds.has(id));
+      const removedItems = ids.filter((id) => itemIds.has(id));
       const doomed = new Set(ids);
-      onBoardChange((b) => ({ ...b, artifacts: b.artifacts.filter((a) => !doomed.has(a.id)) }));
+      onBoardChange((b) => ({
+        ...b,
+        artifacts: b.artifacts.filter((a) => !doomed.has(a.id)),
+        items: b.items.filter((i) => !doomed.has(i.id)),
+      }));
       setSelection((sel) => sel.filter((id) => !doomed.has(id)));
-      notes.removeForArtifacts(`${workspaceId}/${board.id}`, ids);
-      api.artifacts.remove(workspaceId, board.id, ids).catch(onError);
+      if (artifactIds.length) {
+        notes.removeForArtifacts(`${workspaceId}/${board.id}`, artifactIds);
+        api.artifacts.remove(workspaceId, board.id, artifactIds).catch(onError);
+      }
+      if (removedItems.length) {
+        api.items
+          .remove(workspaceId, board.id, removedItems)
+          .then(({ updated }) => onBoardChange((b) => ({ ...b, items: mergeItems(b.items, updated) })))
+          .catch(onError);
+      }
     },
     [workspaceId, board.id, onBoardChange, onError],
   );
@@ -199,7 +237,7 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
     <BoardCanvas
       initialViewport={board.viewport}
       onViewportChange={saveViewport}
-      isEmpty={board.artifacts.length === 0}
+      isEmpty={board.artifacts.length === 0 && board.items.length === 0}
       panAnywhere={panning}
       cursorClass={tool === 'sticky' || tool === 'shape' || tool === 'arrow' ? 'cursor-crosshair' : 'cursor-default'}
       controlRef={controls}
@@ -228,7 +266,7 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
         </>
       }
     >
-      <ArtifactLayer
+      <BoardLayer
         workspaceId={workspaceId}
         board={board}
         selection={selection}
@@ -255,29 +293,102 @@ interface LayerProps {
   fits: Record<string, FitRequest>;
 }
 
-/** Lives inside the canvas so it can read the zoom for pointer → world conversion. */
-function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardChange, onRemove, onError, controls, fits }: LayerProps) {
+/**
+ * Saves the board's stacking order once raising settles (one pending save at a
+ * time; BoardView is keyed per board). Whatever is pending is flushed on unmount.
+ */
+function useOrderSaver(workspaceId: string, boardId: string, onError: (err: unknown) => void) {
+  const pending = useRef<{ timer: ReturnType<typeof setTimeout>; order: string[] } | null>(null);
+  const errRef = useRef(onError);
+  errRef.current = onError;
+  const flush = useCallback(() => {
+    const p = pending.current;
+    if (!p) return;
+    clearTimeout(p.timer);
+    pending.current = null;
+    api.boards.saveOrder(workspaceId, boardId, p.order).catch(errRef.current);
+  }, [workspaceId, boardId]);
+  useEffect(() => flush, [flush]);
+  return useCallback(
+    (order: string[]) => {
+      if (pending.current) clearTimeout(pending.current.timer);
+      pending.current = { order, timer: setTimeout(flush, ORDER_SAVE_MS) };
+    },
+    [flush],
+  );
+}
+
+/** Artifacts and items share one selection, drag loop and saved stacking order. */
+function BoardLayer({ workspaceId, board, selection, setSelection, onBoardChange, onRemove, onError, controls, fits }: LayerProps) {
   const zoom = useCanvasZoom();
   const placing = useNotes((s) => s.placing);
   const [live, setLive] = useState<Record<string, Frame> | null>(null);
   const [interacting, setInteracting] = useState(false);
-  const [zOrder, setZOrder] = useState<string[]>([]);
+  const saveOrder = useOrderSaver(workspaceId, board.id, onError);
 
   // Callbacks below are stable (cards are memoised); they read current values from here.
   const cur = useRef({ zoom, board, selection });
   cur.current = { zoom, board, selection };
+  // Latest order, ahead of the next render when several raises land at once.
+  const orderRef = useRef(board.order ?? []);
+  orderRef.current = board.order ?? [];
 
-  const raise = useCallback((ids: string[]) => {
-    setZOrder((z) => {
-      if (ids.length && z.slice(-ids.length).join() === ids.join()) return z;
-      return [...z.filter((id) => !ids.includes(id)), ...ids];
-    });
-  }, []);
+  // Every id gets a slot; ones the saved order doesn't know go on top in list order.
+  const order = useMemo(() => raiseOrder(board.order ?? [], allIds(board), []), [board]);
+  const z = useCallback((id: string) => zIndexOf(order, id), [order]);
 
+  const raise = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      const prev = orderRef.current;
+      const next = raiseOrder(prev, allIds(cur.current.board), ids);
+      if (next.join() === prev.join()) return;
+      orderRef.current = next;
+      onBoardChange((b) => ({ ...b, order: next }));
+      saveOrder(next);
+    },
+    [onBoardChange, saveOrder],
+  );
+
+  /** Writes moved/resized frames: artifacts via setFrames, items as `{ frame }` patches. */
   const commitFrames = useCallback(
     (frames: Record<string, Frame>) => {
-      onBoardChange((b) => ({ ...b, artifacts: b.artifacts.map((a) => (frames[a.id] ? { ...a, ...frames[a.id] } : a)) }));
-      api.artifacts.setFrames(workspaceId, cur.current.board.id, frames).catch(onError);
+      const b = cur.current.board;
+      const itemIds = new Set(b.items.map((i) => i.id));
+      const artifactFrames: Record<string, Frame> = {};
+      const patches: Record<string, ItemPatch> = {};
+      for (const [id, f] of Object.entries(frames)) {
+        if (itemIds.has(id)) patches[id] = { frame: f };
+        else artifactFrames[id] = f;
+      }
+      onBoardChange((x) => ({
+        ...x,
+        artifacts: x.artifacts.map((a) => (frames[a.id] ? { ...a, ...frames[a.id] } : a)),
+        items: x.items.map((i) => (isFramed(i) && frames[i.id] ? { ...i, ...frames[i.id] } : i)),
+      }));
+      if (Object.keys(artifactFrames).length) api.artifacts.setFrames(workspaceId, b.id, artifactFrames).catch(onError);
+      if (Object.keys(patches).length) {
+        api.items
+          .update(workspaceId, b.id, patches)
+          .then((updated) => onBoardChange((x) => ({ ...x, items: mergeItems(x.items, updated) })))
+          .catch(onError);
+      }
+    },
+    [workspaceId, onBoardChange, onError],
+  );
+
+  /** A non-frame item edit (text, colour, done…): optimistic, then the store's copy. */
+  const onItemChange = useCallback(
+    (id: string, patch: ItemPatch) => {
+      const { frame, ...rest } = patch;
+      onBoardChange((x) => ({
+        ...x,
+        items: x.items.map((i) => (i.id === id ? ({ ...i, ...rest, ...(frame && isFramed(i) ? frame : {}) } as BoardItem) : i)),
+      }));
+      api.items
+        .update(workspaceId, cur.current.board.id, { [id]: patch })
+        .then((updated) => onBoardChange((x) => ({ ...x, items: mergeItems(x.items, updated) })))
+        .catch(onError);
     },
     [workspaceId, onBoardChange, onError],
   );
@@ -298,7 +409,10 @@ function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardCha
       e.preventDefault();
       e.stopPropagation();
       const start: Record<string, Frame> = {};
-      for (const a of cur.current.board.artifacts) if (ids.includes(a.id)) start[a.id] = { x: a.x, y: a.y, w: a.w, h: a.h };
+      const b = cur.current.board;
+      for (const a of b.artifacts) if (ids.includes(a.id)) start[a.id] = { x: a.x, y: a.y, w: a.w, h: a.h };
+      for (const i of b.items) if (isFramed(i) && ids.includes(i.id)) start[i.id] = { x: i.x, y: i.y, w: i.w, h: i.h };
+      if (Object.keys(start).length === 0) return;
       const { zoom } = cur.current;
       const sx = e.clientX;
       const sy = e.clientY;
@@ -338,6 +452,28 @@ function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardCha
   const onResizePointerDown = useCallback(
     (e: React.PointerEvent, id: string, edge: Edge) => {
       gesture(e, [id], (dx, dy, start) => ({ [id]: resizeFrame(start[id], edge, dx, dy) }));
+    },
+    [gesture],
+  );
+
+  /** Pressing an item selects it (shift toggles) and drags the selection with it. */
+  const onItemPointerDown = useCallback(
+    (e: React.PointerEvent, id: string) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      const group = pressSelection(cur.current.selection, id, e.shiftKey);
+      select(id, e.shiftKey);
+      if (!group.includes(id)) return; // shift-click that deselected: nothing to drag
+      gesture(e, group, (dx, dy, start) => moveFrames(start, dx, dy));
+    },
+    [select, gesture],
+  );
+
+  const onItemResizePointerDown = useCallback(
+    (e: React.PointerEvent, id: string, edge: Edge) => {
+      const item = cur.current.board.items.find((i) => i.id === id);
+      const min = item?.type === 'sticky' ? STICKY_MIN : ITEM_MIN;
+      gesture(e, [id], (dx, dy, start) => ({ [id]: resizeFrame(start[id], edge, dx, dy, min) }));
     },
     [gesture],
   );
@@ -394,7 +530,7 @@ function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardCha
           boardId={board.id}
           artifact={a}
           frame={live?.[a.id] ?? a}
-          z={zOrder.indexOf(a.id) + 1}
+          z={z(a.id)}
           selected={selection.includes(a.id)}
           inert={interacting}
           fitRequest={fits[a.id]}
@@ -411,6 +547,15 @@ function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardCha
           onAdd={onAdd}
         />
       ))}
+      <ItemLayer
+        items={board.items}
+        frames={live ?? {}}
+        selection={selection}
+        z={z}
+        onPointerDown={onItemPointerDown}
+        onResizePointerDown={onItemResizePointerDown}
+        onChange={onItemChange}
+      />
     </>
   );
 }

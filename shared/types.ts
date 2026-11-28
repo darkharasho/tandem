@@ -302,6 +302,7 @@ export type AgentEvent = { workspaceId: string; boardId: string } & (
   | { type: 'artifact'; op: 'created' | 'updated'; artifact: Artifact }
   | { type: 'removed'; ids: string[] }
   | { type: 'note'; note: Note }
+  | { type: 'items'; items: BoardItem[]; removed?: string[] }
   | { type: 'busy'; busy: boolean }
   | { type: 'done'; message: ConversationMessage }
 );
