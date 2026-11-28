@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { BoardItem } from '../shared/types';
 import { StoreError, WorkspaceStore, makeId } from '../electron/services/workspaceStore';
 
 let root: string;
@@ -367,5 +368,117 @@ describe('artifact history', () => {
     expect(await store.readArtifactLayout(ws.id, board, f.id)).toEqual({ a: { x: 5, y: 6 } });
     expect((await store.listVersions(ws.id, board, f.id))[0].note).toBe('Forked from Flow v1');
     expect((await store.getBoard(ws.id, board)).artifacts).toHaveLength(2);
+  });
+});
+
+describe('board items', () => {
+  const frame = { x: 100, y: 100, w: 200, h: 120 };
+  let ws: string;
+  let board: string;
+  beforeEach(async () => {
+    const w = await store.create('Items');
+    ws = w.id;
+    board = w.boards[0].id;
+  });
+
+  it('reads a board.json written without items or order', async () => {
+    const a = await store.createArtifact(ws, board, { kind: 'markdown', title: 'Doc', source: '# hi', frame });
+    const file = path.join(root, ws, 'boards', board, 'board.json');
+    const raw = JSON.parse(await fs.readFile(file, 'utf8'));
+    delete raw.items;
+    delete raw.order;
+    await fs.writeFile(file, JSON.stringify(raw));
+    const b = await store.getBoard(ws, board);
+    expect(b.items).toEqual([]);
+    expect(b.artifacts.map((x) => x.id)).toEqual([a.id]);
+    expect(b.notes).toEqual([]);
+  });
+
+  it('creates a sticky with defaults and a cleaned frame', async () => {
+    const s = await store.createItem(ws, board, { type: 'sticky', frame: { x: 1.4, y: 2, w: 10, h: 10 } });
+    expect(s).toMatchObject({ type: 'sticky', color: 'yellow', text: '', by: 'you', x: 1, y: 2, w: 80, h: 80 });
+    expect(s.id).toMatch(/^item-[0-9a-f]{6}$/);
+    expect((await store.getBoard(ws, board)).items).toEqual([s]);
+  });
+
+  it('rejects bad input', async () => {
+    await expect(store.createItem(ws, board, { type: 'sticky', text: 'x'.repeat(2001), frame })).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(store.createItem(ws, board, { type: 'sticky', color: 'red' as never, frame })).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(store.createItem(ws, board, { type: 'shape', shape: 'star' as never, frame })).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+
+  it('rejects the 501st item', async () => {
+    const file = path.join(root, ws, 'boards', board, 'board.json');
+    const raw = JSON.parse(await fs.readFile(file, 'utf8'));
+    raw.items = Array.from({ length: 500 }, (_, i) => ({ id: `item-${i}`, type: 'sticky', text: '', color: 'yellow', by: 'you', createdAt: 'x', updatedAt: 'x', ...frame }));
+    await fs.writeFile(file, JSON.stringify(raw));
+    await expect(store.createItem(ws, board, { type: 'sticky', frame })).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+
+  it('validates arrow ends', async () => {
+    await expect(store.createItem(ws, board, { type: 'arrow', from: { id: 'nope' }, to: { x: 5, y: 5 } })).rejects.toMatchObject({ code: 'invalid_input' });
+    const s = await store.createItem(ws, board, { type: 'sticky', frame });
+    const ar = await store.createItem(ws, board, { type: 'arrow', from: { id: s.id }, to: { x: 500, y: 160 } }, 'ai');
+    expect(ar).toMatchObject({ type: 'arrow', from: { id: s.id }, to: { x: 500, y: 160 }, by: 'ai' });
+  });
+
+  it('updates several items at once and done:false clears the resolution', async () => {
+    const a = await store.createItem(ws, board, { type: 'sticky', frame });
+    const b = await store.createItem(ws, board, { type: 'shape', shape: 'rect', frame });
+    const out = await store.updateItems(ws, board, {
+      [a.id]: { text: 'hello', frame: { x: 0, y: 0, w: 300, h: 300 }, done: true, resolution: 'did it' },
+      [b.id]: { text: 'world', color: 'blue', shape: 'ellipse' },
+    });
+    expect(out).toHaveLength(2);
+    const items = (await store.getBoard(ws, board)).items;
+    expect(items[0]).toMatchObject({ text: 'hello', w: 300, done: true, resolution: 'did it' });
+    expect(items[1]).toMatchObject({ text: 'world', color: 'blue', shape: 'ellipse' });
+    await store.updateItems(ws, board, { [a.id]: { done: false } });
+    const again = (await store.getBoard(ws, board)).items[0];
+    expect(again.done).toBe(false);
+    expect('resolution' in again).toBe(false);
+    await expect(store.updateItems(ws, board, { 'item-missing': { text: 'x' } })).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('rejects patches that do not fit the item type', async () => {
+    const s = await store.createItem(ws, board, { type: 'sticky', frame });
+    const ar = await store.createItem(ws, board, { type: 'arrow', from: { x: 0, y: 0 }, to: { x: 9, y: 9 } });
+    await expect(store.updateItems(ws, board, { [s.id]: { from: { x: 1, y: 1 } } })).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(store.updateItems(ws, board, { [ar.id]: { frame } })).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(store.updateItems(ws, board, { [ar.id]: { to: { id: 'nope' } } })).rejects.toMatchObject({ code: 'invalid_input' });
+    await store.updateItems(ws, board, { [ar.id]: { to: { id: s.id } } });
+  });
+
+  it('frees arrow ends when an item is removed', async () => {
+    const s = await store.createItem(ws, board, { type: 'sticky', frame: { x: 0, y: 0, w: 100, h: 100 } });
+    const t = await store.createItem(ws, board, { type: 'sticky', frame: { x: 400, y: 0, w: 100, h: 100 } });
+    const ar = await store.createItem(ws, board, { type: 'arrow', from: { id: s.id }, to: { id: t.id } });
+    const res = await store.removeItems(ws, board, [t.id]);
+    expect(res.removed).toEqual([t.id]);
+    expect(res.updated).toHaveLength(1);
+    expect(res.updated[0]).toMatchObject({ id: ar.id, from: { id: s.id }, to: { x: 400, y: 50 } });
+    expect((await store.getBoard(ws, board)).items.map((i) => i.id)).toEqual([s.id, ar.id]);
+    const res2 = await store.removeItems(ws, board, [s.id, ar.id]);
+    expect(res2.updated).toEqual([]);
+    expect((await store.getBoard(ws, board)).items).toEqual([]);
+  });
+
+  it('frees arrow ends when an artifact is removed', async () => {
+    const card = await store.createArtifact(ws, board, { kind: 'markdown', title: 'Card', source: 'x', frame: { x: 0, y: 0, w: 100, h: 100 } });
+    const ar = await store.createItem(ws, board, { type: 'arrow', from: { x: 300, y: 50 }, to: { id: card.id } });
+    await store.removeArtifacts(ws, board, [card.id]);
+    const items = (await store.getBoard(ws, board)).items;
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ id: ar.id, from: { x: 300, y: 50 }, to: { x: 100, y: 50 } });
+  });
+
+  it('putItems upserts validated items and saveOrder keeps only existing ids', async () => {
+    const s = await store.createItem(ws, board, { type: 'sticky', frame });
+    await store.putItems(ws, board, [{ ...s, text: 'restored' }]);
+    expect((await store.getBoard(ws, board)).items[0]).toMatchObject({ id: s.id, text: 'restored' });
+    await expect(store.putItems(ws, board, [{ ...s, color: 'red' } as unknown as BoardItem])).rejects.toMatchObject({ code: 'invalid_input' });
+    const card = await store.createArtifact(ws, board, { kind: 'markdown', title: 'Card', source: 'x', frame });
+    await store.saveOrder(ws, board, [card.id, 'ghost-1', s.id]);
+    expect((await store.getBoard(ws, board)).order).toEqual([card.id, s.id]);
   });
 });

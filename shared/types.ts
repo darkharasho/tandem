@@ -339,6 +339,7 @@ export interface TandemApi {
     rename(workspaceId: string, boardId: string, name: string): Promise<Board>;
     remove(workspaceId: string, boardId: string): Promise<Workspace>;
     saveViewport(workspaceId: string, boardId: string, viewport: Viewport): Promise<void>;
+    saveOrder(workspaceId: string, boardId: string, order: string[]): Promise<void>;
   };
   agent: {
     conversation(workspaceId: string, boardId: string): Promise<Conversation>;
@@ -361,6 +362,11 @@ export interface TandemApi {
     pause(workspaceId: string, boardId: string): Promise<void>;
     /** Puts back the artifacts a step changed, and marks it to do again. */
     undoStep(workspaceId: string, boardId: string, planId: string, stepId: string): Promise<void>;
+  };
+  items: {
+    create(workspaceId: string, boardId: string, input: NewItem): Promise<BoardItem>;
+    update(workspaceId: string, boardId: string, patches: Record<string, ItemPatch>): Promise<BoardItem[]>;
+    remove(workspaceId: string, boardId: string, ids: string[]): Promise<{ removed: string[]; updated: BoardItem[] }>;
   };
   notes: {
     create(workspaceId: string, boardId: string, input: NewNote): Promise<Note>;

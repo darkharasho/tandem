@@ -34,9 +34,20 @@ import {
   type NoteAnchor,
   type NewNote,
   type NotePatch,
+  type ArrowEnd,
+  type ArrowItem,
+  type BoardItem,
+  type ItemAuthor,
+  type ItemColor,
+  type ItemPatch,
+  type NewItem,
+  type ShapeType,
+  ITEM_COLORS,
+  SHAPE_TYPES,
   type VersionInfo,
   type VersionOrigin,
 } from '../../shared/types';
+import { arrowPoints, boxOf, isFramed, resolveEnd } from '../../shared/items';
 import { cleanLayout, type DiagramLayout } from '../../shared/diagram';
 import { cleanRun, newRun, parsePlan, serializePlan } from '../../shared/plan';
 import type { PlanDoc, PlanRun } from '../../shared/types';
@@ -117,6 +128,75 @@ function clip(v: unknown, max: number): string | undefined {
   if (typeof v !== 'string') return undefined;
   const t = v.trim();
   return t ? t.slice(0, max) : undefined;
+}
+
+const MAX_ITEMS = 500;
+const MAX_ITEM_TEXT = 2000;
+
+function cleanItemText(v: unknown): string {
+  if (v === undefined) return '';
+  if (typeof v !== 'string') throw new StoreError('invalid_input', 'Item text must be text');
+  if (v.length > MAX_ITEM_TEXT) throw new StoreError('invalid_input', `Item text is longer than ${MAX_ITEM_TEXT} characters`);
+  return v;
+}
+
+function cleanItemColor(v: unknown): ItemColor {
+  if (v === undefined) return 'yellow';
+  if (!ITEM_COLORS.includes(v as ItemColor)) throw new StoreError('invalid_input', `Unknown colour: ${String(v)}`);
+  return v as ItemColor;
+}
+
+function cleanShapeType(v: unknown): ShapeType {
+  if (!SHAPE_TYPES.includes(v as ShapeType)) throw new StoreError('invalid_input', `Unknown shape: ${String(v)}`);
+  return v as ShapeType;
+}
+
+/** Shape-checks an arrow end; `exists` (when given) must accept attached ids. */
+function cleanEnd(e: ArrowEnd, exists?: (id: string) => boolean): ArrowEnd {
+  if (e && typeof e === 'object' && 'id' in e) {
+    const id = assertId(e.id);
+    if (exists && !exists(id)) throw new StoreError('invalid_input', `Arrow end points at ${id}, which is not on this board`);
+    return { id };
+  }
+  const p = e as { x: number; y: number } | undefined;
+  if (!p || ![p.x, p.y].every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    throw new StoreError('invalid_input', 'Invalid arrow end');
+  }
+  const c = (n: number) => Math.round(Math.min(MAX_COORD, Math.max(-MAX_COORD, n)));
+  return { x: c(p.x), y: c(p.y) };
+}
+
+type ItemBody = BoardItem extends infer T ? (T extends BoardItem ? Omit<T, 'id' | 'createdAt' | 'updatedAt' | 'by'> : never) : never;
+
+function cleanItemInput(input: NewItem, exists: (id: string) => boolean): ItemBody {
+  switch (input?.type) {
+    case 'sticky':
+      return { type: 'sticky', text: cleanItemText(input.text), color: cleanItemColor(input.color), ...cleanFrame(input.frame) };
+    case 'shape':
+      return { type: 'shape', shape: cleanShapeType(input.shape), text: cleanItemText(input.text), color: cleanItemColor(input.color), ...cleanFrame(input.frame) };
+    case 'arrow': {
+      const out: Omit<ArrowItem, 'id' | 'createdAt' | 'updatedAt' | 'by'> = { type: 'arrow', from: cleanEnd(input.from, exists), to: cleanEnd(input.to, exists) };
+      const text = cleanItemText(input.text);
+      if (text) out.text = text;
+      return out;
+    }
+    default:
+      throw new StoreError('invalid_input', `Unknown item type: ${String((input as { type?: unknown })?.type)}`);
+  }
+}
+
+/** Validates a whole stored item (for putItems). Arrow ends are shape-checked only. */
+function cleanWholeItem(i: BoardItem): BoardItem {
+  const id = assertId(i?.id);
+  if (i.by !== 'you' && i.by !== 'ai') throw new StoreError('invalid_input', `Unknown author: ${String(i.by)}`);
+  if (typeof i.createdAt !== 'string' || typeof i.updatedAt !== 'string') throw new StoreError('invalid_input', 'Item is missing timestamps');
+  const asInput = (isFramed(i) ? { ...i, frame: { x: i.x, y: i.y, w: i.w, h: i.h } } : i) as unknown as NewItem;
+  const body = cleanItemInput(asInput, () => true);
+  const out = { id, createdAt: i.createdAt, updatedAt: i.updatedAt, by: i.by, ...body } as BoardItem;
+  if (i.done) out.done = true;
+  const resolution = clip(i.resolution, 400);
+  if (resolution) out.resolution = resolution;
+  return out;
 }
 
 export function cleanAnchor(a: NoteAnchor | undefined): NoteAnchor {
@@ -639,6 +719,127 @@ export class WorkspaceStore {
     });
   }
 
+  // ── Board items (stickies, shapes, arrows) ───────────────────────────────
+
+  /** Replaces arrow ends attached to `doomed` ids with the points they were drawn at. Call before removal. */
+  private freeArrowEnds(board: Board, doomed: Set<string>, at: string): ArrowItem[] {
+    const lookup = (id: string) => boxOf(id, board.artifacts, board.items);
+    const freed: ArrowItem[] = [];
+    for (const it of board.items) {
+      if (it.type !== 'arrow' || doomed.has(it.id)) continue;
+      const attached = (e: ArrowEnd) => 'id' in e && doomed.has(e.id);
+      if (!attached(it.from) && !attached(it.to)) continue;
+      const { a, b } = arrowPoints(resolveEnd(it.from, lookup), resolveEnd(it.to, lookup));
+      const pt = (p: { x: number; y: number }) => ({ x: Math.round(p.x), y: Math.round(p.y) });
+      freed.push({ ...it, from: attached(it.from) ? pt(a) : it.from, to: attached(it.to) ? pt(b) : it.to, updatedAt: at });
+    }
+    return freed;
+  }
+
+  async createItem(wsId: string, boardId: string, input: NewItem, by: ItemAuthor = 'you'): Promise<BoardItem> {
+    return this.withLock(wsId, async () => {
+      const board = await this.getBoard(wsId, boardId);
+      if (board.items.length >= MAX_ITEMS) throw new StoreError('invalid_input', 'This board has too many items; delete some first');
+      const exists = (id: string) => boxOf(id, board.artifacts, board.items) !== undefined;
+      const body = cleanItemInput(input, exists);
+      const at = this.stamp();
+      const item = { id: makeId('item'), by: by === 'ai' ? 'ai' : 'you', createdAt: at, updatedAt: at, ...body } as BoardItem;
+      await this.writeBoard(wsId, { ...board, updatedAt: at, items: [...board.items, item] });
+      return item;
+    });
+  }
+
+  async updateItems(wsId: string, boardId: string, patches: Record<string, ItemPatch>): Promise<BoardItem[]> {
+    const entries = Object.entries(patches ?? {}).map(([id, p]) => [assertId(id), p] as const);
+    return this.withLock(wsId, async () => {
+      const board = await this.getBoard(wsId, boardId);
+      const at = this.stamp();
+      const exists = (id: string) => boxOf(id, board.artifacts, board.items) !== undefined;
+      const next = new Map<string, BoardItem>();
+      for (const [id, patch] of entries) {
+        const cur = board.items.find((i) => i.id === id);
+        if (!cur) throw new StoreError('not_found', `Item ${id} not found`);
+        const out = { ...cur, updatedAt: at } as BoardItem;
+        if (patch.text !== undefined) out.text = cleanItemText(patch.text);
+        if (out.type === 'arrow') {
+          if (patch.frame !== undefined || patch.color !== undefined || patch.shape !== undefined) {
+            throw new StoreError('invalid_input', 'Arrows have no frame, colour or shape');
+          }
+          const attachable = (e: ArrowEnd) => exists((e as { id: string }).id) && (e as { id: string }).id !== id;
+          if (patch.from !== undefined) out.from = cleanEnd(patch.from, (x) => attachable({ id: x }));
+          if (patch.to !== undefined) out.to = cleanEnd(patch.to, (x) => attachable({ id: x }));
+          if (out.text === '') delete out.text;
+        } else {
+          if (patch.from !== undefined || patch.to !== undefined) throw new StoreError('invalid_input', 'Only arrows have ends');
+          if (patch.color !== undefined) out.color = cleanItemColor(patch.color);
+          if (patch.shape !== undefined) {
+            if (out.type !== 'shape') throw new StoreError('invalid_input', 'Only shapes have a shape type');
+            out.shape = cleanShapeType(patch.shape);
+          }
+          if (patch.frame !== undefined) Object.assign(out, cleanFrame(patch.frame));
+        }
+        if (patch.done !== undefined) {
+          out.done = !!patch.done;
+          if (!out.done) delete out.resolution;
+        }
+        const resolution = clip(patch.resolution, 400);
+        if (resolution && out.done) out.resolution = resolution;
+        next.set(id, out);
+      }
+      if (next.size === 0) return [];
+      await this.writeBoard(wsId, { ...board, updatedAt: at, items: board.items.map((i) => next.get(i.id) ?? i) });
+      return [...next.values()];
+    });
+  }
+
+  async removeItems(wsId: string, boardId: string, ids: string[]): Promise<{ removed: string[]; updated: BoardItem[] }> {
+    const want = new Set((ids ?? []).map(assertId));
+    return this.withLock(wsId, async () => {
+      const board = await this.getBoard(wsId, boardId);
+      const removed = board.items.filter((i) => want.has(i.id)).map((i) => i.id);
+      if (removed.length === 0) return { removed: [], updated: [] };
+      const gone = new Set(removed);
+      const at = this.stamp();
+      const freed = this.freeArrowEnds(board, gone, at);
+      const byId = new Map<string, BoardItem>(freed.map((a) => [a.id, a]));
+      await this.writeBoard(wsId, {
+        ...board,
+        updatedAt: at,
+        items: board.items.filter((i) => !gone.has(i.id)).map((i) => byId.get(i.id) ?? i),
+        ...(board.order ? { order: board.order.filter((id) => !gone.has(id)) } : {}),
+      });
+      return { removed, updated: freed };
+    });
+  }
+
+  /** Upserts whole items verbatim (validated). Used to restore items on undo. */
+  async putItems(wsId: string, boardId: string, items: BoardItem[]): Promise<void> {
+    if (!Array.isArray(items)) throw new StoreError('invalid_input', 'Items must be a list');
+    const clean = items.map(cleanWholeItem);
+    return this.withLock(wsId, async () => {
+      const board = await this.getBoard(wsId, boardId);
+      const byId = new Map(clean.map((i) => [i.id, i]));
+      const merged = board.items.map((i) => byId.get(i.id) ?? i);
+      const have = new Set(board.items.map((i) => i.id));
+      for (const [id, i] of byId) if (!have.has(id)) merged.push(i);
+      if (merged.length > MAX_ITEMS) throw new StoreError('invalid_input', 'This board has too many items; delete some first');
+      await this.writeBoard(wsId, { ...board, updatedAt: this.stamp(), items: merged });
+    });
+  }
+
+  /** Saves the shared stacking order, dropping ids that no longer exist. */
+  async saveOrder(wsId: string, boardId: string, order: string[]): Promise<void> {
+    if (!Array.isArray(order)) throw new StoreError('invalid_input', 'Order must be a list');
+    const ids = order.map(assertId);
+    return this.withLock(wsId, async () => {
+      const board = await this.getBoard(wsId, boardId);
+      const live = new Set([...board.artifacts.map((a) => a.id), ...board.items.map((i) => i.id)]);
+      const seen = new Set<string>();
+      const kept = ids.filter((id) => live.has(id) && !seen.has(id) && seen.add(id));
+      await this.writeBoard(wsId, { ...board, order: kept });
+    });
+  }
+
   // ── Conversation ─────────────────────────────────────────────────────────
 
   private conversationFile(wsId: string, boardId: string) {
@@ -701,11 +902,16 @@ export class WorkspaceStore {
           if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
         }
       }
+      const at = this.stamp();
+      const gone = new Set(doomed.map((a) => a.id));
+      const freed = new Map<string, BoardItem>(this.freeArrowEnds(board, gone, at).map((a) => [a.id, a]));
       await this.writeBoard(wsId, {
         ...board,
-        updatedAt: this.stamp(),
+        updatedAt: at,
         artifacts: board.artifacts.filter((a) => !ids.has(a.id)),
         notes: (board.notes ?? []).filter((n) => !ids.has(n.artifactId)),
+        items: board.items.map((i) => freed.get(i.id) ?? i),
+        ...(board.order ? { order: board.order.filter((id) => !gone.has(id)) } : {}),
       });
     });
   }

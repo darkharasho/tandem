@@ -37,6 +37,7 @@ const api: TandemApi = {
     rename: (ws, id, name) => call('boards:rename', ws, id, name),
     remove: (ws, id) => call('boards:remove', ws, id),
     saveViewport: (ws, id, vp) => call('boards:saveViewport', ws, id, vp),
+    saveOrder: (ws, id, order) => call('boards:saveOrder', ws, id, order),
   },
   agent: {
     conversation: (ws, board) => call('agent:conversation', ws, board),
@@ -56,6 +57,11 @@ const api: TandemApi = {
     run: (ws, board, id) => call('plans:run', ws, board, id),
     pause: (ws, board) => call('plans:pause', ws, board),
     undoStep: (ws, board, id, stepId) => call('plans:undoStep', ws, board, id, stepId),
+  },
+  items: {
+    create: (ws, board, input) => call('items:create', ws, board, input),
+    update: (ws, board, patches) => call('items:update', ws, board, patches),
+    remove: (ws, board, ids) => call('items:remove', ws, board, ids),
   },
   notes: {
     create: (ws, board, input) => call('notes:create', ws, board, input),

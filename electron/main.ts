@@ -15,7 +15,7 @@ import {
   exportDocument,
   parseArtifactUrl,
 } from './services/artifactDocument';
-import type { Frame, NewArtifact, Viewport, NewNote, NotePatch, PlanDoc } from '../shared/types';
+import type { Frame, NewArtifact, Viewport, NewNote, NotePatch, NewItem, ItemPatch, PlanDoc } from '../shared/types';
 import type { DiagramLayout } from '../shared/diagram';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -206,6 +206,10 @@ function registerIpc() {
   handle('artifacts:remove', (ws: string, board: string, ids: string[]) => store.removeArtifacts(ws, board, ids));
   handle('agent:conversation', (ws: string, board: string) => store.readConversation(ws, board));
   handle('agent:send', (ws: string, board: string, text: string, noteIds?: string[]) => agent.send(ws, board, text, noteIds));
+  handle('boards:saveOrder', (ws: string, id: string, order: string[]) => store.saveOrder(ws, id, order));
+  handle('items:create', (ws: string, board: string, input: NewItem) => store.createItem(ws, board, input));
+  handle('items:update', (ws: string, board: string, patches: Record<string, ItemPatch>) => store.updateItems(ws, board, patches));
+  handle('items:remove', (ws: string, board: string, ids: string[]) => store.removeItems(ws, board, ids));
   handle('notes:create', (ws: string, board: string, input: NewNote) => store.createNote(ws, board, input));
   handle('notes:update', (ws: string, board: string, id: string, patch: NotePatch) => store.updateNote(ws, board, id, patch));
   handle('notes:remove', (ws: string, board: string, id: string) => store.removeNote(ws, board, id));
