@@ -1,33 +1,87 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, PanelRightClose } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { ArrowUp, Eraser, FilePen, FilePlus2, PanelRightClose, Square, Tag, Trash2 } from 'lucide-react';
+import type { ActivityItem, ConversationMessage } from '../../shared/types';
+import { revealArtifact } from './BoardView';
 
-interface Message {
-  id: number;
-  role: 'user' | 'system';
-  text: string;
-}
+const api = window.tandem;
 
 interface Props {
+  workspaceId: string;
+  boardId: string;
   boardName: string;
   onCollapse: () => void;
 }
 
-/**
- * Slim side conversation for direction-setting. The agent isn't wired up yet,
- * so sent messages stay local and a system line says so.
- */
-export function ConversationRail({ boardName, onCollapse }: Props) {
-  const [messages, setMessages] = useState<Message[]>([]);
+interface Live {
+  id: string;
+  text: string;
+  activity: ActivityItem[];
+}
+
+/** The slim side conversation: direction in, short notes out (the work lands on the board). */
+export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }: Props) {
+  const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [live, setLive] = useState<Live | null>(null);
   const [draft, setDraft] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const nextId = useRef(1);
+  const stick = useRef(true);
+  const running = live !== null;
 
+  // Load this board's history (and whether a reply is still in flight).
   useEffect(() => {
-    listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' });
-  }, [messages]);
+    let alive = true;
+    setMessages([]);
+    setLive(null);
+    setNotice(null);
+    Promise.all([api.agent.conversation(workspaceId, boardId), api.agent.running(workspaceId, boardId)])
+      .then(([c, isRunning]) => {
+        if (!alive) return;
+        setMessages(c.messages);
+        // Switched back mid-reply: earlier deltas went to the other view; show progress from here on.
+        if (isRunning) setLive({ id: 'pending', text: '', activity: [] });
+      })
+      .catch((err: unknown) => alive && setNotice(err instanceof Error ? err.message : String(err)));
+    return () => {
+      alive = false;
+    };
+  }, [workspaceId, boardId]);
 
-  // Auto-grow the composer up to ~8 lines.
+  useEffect(
+    () =>
+      api.agent.onEvent((e) => {
+        if (e.workspaceId !== workspaceId || e.boardId !== boardId) return;
+        switch (e.type) {
+          case 'start':
+            setMessages((m) => [...m, e.user]);
+            setLive({ id: e.assistantId, text: '', activity: [] });
+            stick.current = true;
+            break;
+          case 'text':
+            setLive((l) => (l ? { ...l, text: l.text + e.delta } : { id: 'pending', text: e.delta, activity: [] }));
+            break;
+          case 'activity':
+            setLive((l) => (l ? { ...l, activity: [...l.activity, e.item] } : l));
+            break;
+          case 'done':
+            setMessages((m) => (m.some((x) => x.id === e.message.id) ? m : [...m, e.message]));
+            setLive(null);
+            break;
+        }
+      }),
+    [workspaceId, boardId],
+  );
+
+  // Follow the bottom while streaming, unless the user scrolled up to read.
+  useEffect(() => {
+    const el = listRef.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [messages, live]);
+
   useEffect(() => {
     const el = inputRef.current;
     if (!el) return;
@@ -35,58 +89,83 @@ export function ConversationRail({ boardName, onCollapse }: Props) {
     el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
   }, [draft]);
 
-  const send = () => {
+  const send = useCallback(async () => {
     const text = draft.trim();
-    if (!text) return;
+    if (!text || running) return;
     setDraft('');
-    setMessages((m) => [
-      ...m,
-      { id: nextId.current++, role: 'user', text },
-      ...(m.some((x) => x.role === 'system')
-        ? []
-        : [{ id: nextId.current++, role: 'system' as const, text: 'No AI is connected yet, so nothing will answer.' }]),
-    ]);
+    setNotice(null);
+    try {
+      await api.agent.send(workspaceId, boardId, text);
+    } catch (err) {
+      setDraft(text);
+      setNotice(err instanceof Error ? err.message : String(err));
+    }
+  }, [draft, running, workspaceId, boardId]);
+
+  const reset = async () => {
+    setConfirmReset(false);
+    try {
+      await api.agent.reset(workspaceId, boardId);
+      setMessages([]);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    }
   };
 
   return (
     <aside className="flex h-full w-[var(--rail-w)] flex-col border-l border-hairline bg-s1" aria-label="Conversation">
-      <header className="flex h-11 shrink-0 items-center justify-between border-b border-hairline px-3">
+      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-hairline px-3">
         <div className="min-w-0">
           <div className="text-[11px] uppercase tracking-[0.08em] text-fg-3">Conversation</div>
           <div className="truncate text-[12px] text-fg-2">{boardName}</div>
         </div>
-        <button
-          className="flex h-7 w-7 items-center justify-center rounded-md text-fg-3 hover:bg-s4 hover:text-fg"
-          onClick={onCollapse}
-          title="Hide conversation (Ctrl+\)"
-          aria-label="Hide conversation"
-        >
-          <PanelRightClose size={15} />
-        </button>
+        <div className="flex items-center gap-0.5">
+          {messages.length > 0 && (
+            <button
+              className={`flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] ${
+                confirmReset ? 'bg-danger/15 text-danger' : 'text-fg-3 hover:bg-s4 hover:text-fg'
+              }`}
+              onClick={() => (confirmReset ? void reset() : setConfirmReset(true))}
+              onMouseLeave={() => setConfirmReset(false)}
+              disabled={running}
+              title="Start a new conversation (the board stays as it is)"
+            >
+              <Eraser size={13} />
+              {confirmReset && 'New conversation?'}
+            </button>
+          )}
+          <button
+            className="flex h-7 w-7 items-center justify-center rounded-md text-fg-3 hover:bg-s4 hover:text-fg"
+            onClick={onCollapse}
+            title="Hide conversation (Ctrl+\\)"
+            aria-label="Hide conversation"
+          >
+            <PanelRightClose size={15} />
+          </button>
+        </div>
       </header>
 
-      <div ref={listRef} className="flex-1 space-y-3 overflow-y-auto px-3 py-4">
-        {messages.length === 0 ? (
-          <div className="px-1 pt-6 text-[12.5px] leading-relaxed text-fg-3">
-            Set direction here: what to build, what to change, what to try next. Answers show up on the board, not in this
-            panel.
+      <div
+        ref={listRef}
+        className="flex-1 space-y-4 overflow-y-auto px-3 py-4"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }}
+      >
+        {messages.length === 0 && !live ? (
+          <div className="space-y-3 px-1 pt-6 text-[12.5px] leading-relaxed text-fg-3">
+            <p>Set direction here: what to build, what to change, what to try next. The work shows up on the board.</p>
+            <p className="text-fg-3/80">Try “a pomodoro timer with a session log”, or “diagram how our checkout works”.</p>
           </div>
         ) : (
-          messages.map((m) =>
-            m.role === 'user' ? (
-              <div key={m.id} className="ml-6 whitespace-pre-wrap rounded-lg rounded-br-sm bg-s3 px-3 py-2 text-[13.5px] leading-relaxed text-fg select-text">
-                {m.text}
-              </div>
-            ) : (
-              <div key={m.id} className="px-1 text-[12px] italic text-fg-3">
-                {m.text}
-              </div>
-            ),
-          )
+          messages.map((m) => <Message key={m.id} m={m} />)
         )}
+        {live && <LiveReply live={live} />}
       </div>
 
       <div className="shrink-0 p-3 pt-0">
+        {notice && <div className="mb-2 px-1 text-[12px] text-danger select-text">{notice}</div>}
         <div className="flex items-end gap-2 rounded-xl border border-subtle bg-s2 p-2 transition-colors focus-within:border-strong">
           <textarea
             ref={inputRef}
@@ -95,24 +174,138 @@ export function ConversationRail({ boardName, onCollapse }: Props) {
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                send();
+                void send();
               }
             }}
             rows={1}
-            placeholder="What should we build?"
+            placeholder={running ? 'Working on it…' : 'What should we build?'}
             className="max-h-[168px] min-h-[24px] flex-1 resize-none bg-transparent px-1 py-0.5 text-[13.5px] leading-relaxed text-fg outline-none placeholder:text-fg-3"
             aria-label="Message"
           />
-          <button
-            onClick={send}
-            disabled={!draft.trim()}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent text-s0 transition-opacity hover:bg-accent-hover disabled:opacity-25"
-            aria-label="Send"
-          >
-            <ArrowUp size={15} strokeWidth={2.4} />
-          </button>
+          {running ? (
+            <button
+              onClick={() => void api.agent.stop(workspaceId, boardId)}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-s4 text-fg hover:bg-danger/80"
+              aria-label="Stop"
+              title="Stop"
+            >
+              <Square size={11} fill="currentColor" />
+            </button>
+          ) : (
+            <button
+              onClick={() => void send()}
+              disabled={!draft.trim()}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent text-s0 transition-opacity hover:bg-accent-hover disabled:opacity-25"
+              aria-label="Send"
+            >
+              <ArrowUp size={15} strokeWidth={2.4} />
+            </button>
+          )}
         </div>
       </div>
     </aside>
+  );
+}
+
+function Message({ m }: { m: ConversationMessage }) {
+  if (m.role === 'user') {
+    return (
+      <div className="ml-6 whitespace-pre-wrap rounded-lg rounded-br-sm bg-s3 px-3 py-2 text-[13.5px] leading-relaxed text-fg select-text">
+        {m.text}
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-2 px-1">
+      {m.activity && <Activity items={m.activity} />}
+      {m.text && <ReplyText text={m.text} />}
+      {m.error && <div className="text-[12px] leading-relaxed text-danger select-text">{m.error}</div>}
+      {m.stopped && <div className="text-[11.5px] italic text-fg-3">Stopped</div>}
+    </div>
+  );
+}
+
+function LiveReply({ live }: { live: Live }) {
+  return (
+    <div className="space-y-2 px-1">
+      {live.activity.length > 0 && <Activity items={live.activity} />}
+      {live.text ? <ReplyText text={live.text} /> : null}
+      <div className="flex items-center gap-1.5 text-[11.5px] text-fg-3" aria-live="polite">
+        <span className="flex gap-0.5">
+          {[0, 1, 2].map((i) => (
+            <span
+              key={i}
+              className="h-1 w-1 animate-pulse rounded-full bg-accent"
+              style={{ animationDelay: `${i * 160}ms` }}
+            />
+          ))}
+        </span>
+        {live.activity.length ? 'Working on the board' : 'Thinking'}
+      </div>
+    </div>
+  );
+}
+
+const ACTIVITY_ICON = {
+  created: <FilePlus2 size={11} />,
+  updated: <FilePen size={11} />,
+  renamed: <Tag size={11} />,
+  deleted: <Trash2 size={11} />,
+};
+const ACTIVITY_VERB = { created: 'Created', updated: 'Updated', renamed: 'Renamed', deleted: 'Deleted' };
+
+function Activity({ items }: { items: ActivityItem[] }) {
+  // Collapse repeats (several edits to one artifact) into a single chip.
+  const seen = new Map<string, ActivityItem>();
+  for (const i of items) {
+    const k = `${i.kind}:${i.artifactId}`;
+    seen.delete(k);
+    seen.set(k, i);
+  }
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {[...seen.values()].map((i) => (
+        <button
+          key={`${i.kind}:${i.artifactId}`}
+          className={`flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[11.5px] ${
+            i.kind === 'deleted'
+              ? 'cursor-default border-subtle text-fg-3'
+              : 'border-accent/30 bg-accent-dim text-fg-2 hover:border-accent/60 hover:text-fg'
+          }`}
+          onClick={() => i.kind !== 'deleted' && revealArtifact(i.artifactId)}
+          title={i.kind === 'deleted' ? undefined : 'Show on the board'}
+        >
+          <span className={i.kind === 'deleted' ? '' : 'text-accent'}>{ACTIVITY_ICON[i.kind]}</span>
+          <span className="truncate">
+            {ACTIVITY_VERB[i.kind]} <span className="text-fg">{i.title}</span>
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ReplyText({ text }: { text: string }) {
+  return (
+    <div className="md-body md-compact select-text">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          a: ({ href, children }) => (
+            <a
+              href={href}
+              onClick={(e) => {
+                e.preventDefault();
+                if (href && /^https?:\/\//.test(href)) window.open(href);
+              }}
+            >
+              {children}
+            </a>
+          ),
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
   );
 }

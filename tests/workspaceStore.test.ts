@@ -181,6 +181,17 @@ describe('artifacts', () => {
     await expect(store.readArtifactSource(ws, board, a.id, 3)).rejects.toMatchObject({ code: 'not_found' });
   });
 
+  it('can amend the latest version instead of adding one', async () => {
+    const { ws, board } = await setup();
+    const a = await store.createArtifact(ws, board, { kind: 'html', title: 'A', source: 'one', frame });
+    await store.updateArtifactSource(ws, board, a.id, 'two');
+    const b = await store.updateArtifactSource(ws, board, a.id, 'two, refined', { amend: true });
+    expect(b.version).toBe(2);
+    expect(b.updatedAt > a.updatedAt).toBe(true);
+    expect((await store.readArtifactSource(ws, board, a.id)).source).toBe('two, refined');
+    expect((await store.readArtifactSource(ws, board, a.id, 1)).source).toBe('one');
+  });
+
   it('clamps frames to sane sizes and rounds them', async () => {
     const { ws, board } = await setup();
     const a = await store.createArtifact(ws, board, { kind: 'html', title: 'A', source: '', frame: { x: 1.4, y: 2.6, w: 5, h: 99999 } });
@@ -247,5 +258,29 @@ describe('diagram layout', () => {
     const board = ws.boards[0].id;
     const h = await store.createArtifact(ws.id, board, { kind: 'html', title: 'H', source: '', frame: { x: 0, y: 0, w: 200, h: 200 } });
     await expect(store.saveArtifactLayout(ws.id, board, h.id, {})).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+});
+
+describe('conversation', () => {
+  it('starts empty, appends, keeps the session id, and trims old messages', async () => {
+    const ws = await store.create('W');
+    const board = ws.boards[0].id;
+    expect(await store.readConversation(ws.id, board)).toEqual({ messages: [] });
+    const msg = (i: number) => ({ id: `m${i}`, role: 'user' as const, text: `hi ${i}`, at: 'now' });
+    await store.updateConversation(ws.id, board, (c) => ({ ...c, sessionId: 'abc', messages: [...c.messages, msg(0)] }));
+    const c = await store.readConversation(ws.id, board);
+    expect(c.sessionId).toBe('abc');
+    expect(c.messages).toEqual([msg(0)]);
+    await store.updateConversation(ws.id, board, (c) => ({ ...c, messages: Array.from({ length: 520 }, (_, i) => msg(i)) }));
+    const trimmed = await store.readConversation(ws.id, board);
+    expect(trimmed.messages).toHaveLength(500);
+    expect(trimmed.messages[0].id).toBe('m20');
+  });
+
+  it('treats a corrupt file as empty', async () => {
+    const ws = await store.create('W');
+    const board = ws.boards[0].id;
+    await fs.writeFile(path.join(root, ws.id, 'boards', board, 'conversation.json'), '{nope');
+    expect(await store.readConversation(ws.id, board)).toEqual({ messages: [] });
   });
 });

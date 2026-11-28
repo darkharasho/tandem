@@ -27,3 +27,19 @@ describe('viewport math', () => {
     expect(panBy({ x: 1, y: 2, zoom: 3 }, 10, -5)).toEqual({ x: 11, y: -3, zoom: 3 });
   });
 });
+
+import { revealViewport } from '../src/lib/viewport';
+
+describe('revealViewport', () => {
+  const vp = { x: 0, y: 0, zoom: 1 };
+  it('leaves the view alone when the rect is visible', () => {
+    expect(revealViewport(vp, { x: 100, y: 100, w: 200, h: 200 }, 1000, 800)).toBe(vp);
+  });
+  it('centres an offscreen rect at the current zoom', () => {
+    expect(revealViewport(vp, { x: 2000, y: 0, w: 200, h: 200 }, 1000, 800)).toEqual({ zoom: 1, x: -1600, y: 300 });
+  });
+  it('zooms out to fit a rect that is too big', () => {
+    const r = revealViewport(vp, { x: 0, y: 0, w: 1808, h: 200 }, 1000, 800);
+    expect(r.zoom).toBeCloseTo(0.5);
+  });
+});

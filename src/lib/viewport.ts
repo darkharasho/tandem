@@ -31,6 +31,19 @@ export function screenToWorld(vp: Viewport, sx: number, sy: number): { x: number
   return { x: (sx - vp.x) / vp.zoom, y: (sy - vp.y) / vp.zoom };
 }
 
+/**
+ * The viewport that brings `f` (world rect) into a `w`×`h` canvas: unchanged
+ * (same object) if it's already fully visible; otherwise centred on it, zoomed
+ * out just enough to fit if it's too big at the current zoom.
+ */
+export function revealViewport(vp: Viewport, f: { x: number; y: number; w: number; h: number }, w: number, h: number, margin = 48): Viewport {
+  const sx = f.x * vp.zoom + vp.x;
+  const sy = f.y * vp.zoom + vp.y;
+  if (sx >= margin / 2 && sy >= margin / 2 && sx + f.w * vp.zoom <= w - margin / 2 && sy + f.h * vp.zoom <= h - margin / 2) return vp;
+  const zoom = clampZoom(Math.min(vp.zoom, (w - margin * 2) / f.w, (h - margin * 2) / f.h));
+  return { zoom, x: w / 2 - (f.x + f.w / 2) * zoom, y: h / 2 - (f.y + f.h / 2) * zoom };
+}
+
 /** A viewport that puts world origin at the centre of a `w`×`h` canvas. */
 export function centredOrigin(w: number, h: number, zoom = 1): Viewport {
   return { x: w / 2, y: h / 2, zoom };

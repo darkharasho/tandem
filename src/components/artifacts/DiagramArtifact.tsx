@@ -277,7 +277,7 @@ export function DiagramArtifact({ workspaceId, boardId, artifact, source, onCont
           const c = TONE[n.tone];
           const d = shape.path(b.w, b.h);
           const dim = hover && hover !== n.id && !routes.some((r) => connected(r.edge) && (r.edge.from === n.id || r.edge.to === n.id));
-          const Icon = s.icon && n.icon ? DIAGRAM_ICONS[n.icon] : undefined;
+          const Icon = s.icon && n.icon ? DIAGRAM_ICONS[n.icon as keyof typeof DIAGRAM_ICONS] : undefined;
           const lx = (shape.labelX?.(b.w) ?? 0) + (s.icon ? 15 : 0);
           const ly = shape.labelY?.(b.h) ?? 0;
           const isNote = n.shape === 'note';

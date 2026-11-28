@@ -169,7 +169,14 @@ export default function App() {
             </div>
           )}
         </main>
-        {railOpen && <ConversationRail boardName={board.name} onCollapse={() => setRailOpen(false)} />}
+        {railOpen && (
+          <ConversationRail
+            workspaceId={workspace.id}
+            boardId={board.id}
+            boardName={board.name}
+            onCollapse={() => setRailOpen(false)}
+          />
+        )}
       </div>
     </div>
   );

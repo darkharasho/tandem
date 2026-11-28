@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { TandemApi } from '../shared/types';
+import type { AgentEvent, TandemApi } from '../shared/types';
 import { artifactUrl } from './services/artifactDocument';
 
 type Envelope<T> = { ok: true; value: T } | { ok: false; code: string; message: string };
@@ -26,6 +26,18 @@ const api: TandemApi = {
     rename: (ws, id, name) => call('boards:rename', ws, id, name),
     remove: (ws, id) => call('boards:remove', ws, id),
     saveViewport: (ws, id, vp) => call('boards:saveViewport', ws, id, vp),
+  },
+  agent: {
+    conversation: (ws, board) => call('agent:conversation', ws, board),
+    send: (ws, board, text) => call('agent:send', ws, board, text),
+    stop: (ws, board) => call('agent:stop', ws, board),
+    running: (ws, board) => call('agent:running', ws, board),
+    reset: (ws, board) => call('agent:reset', ws, board),
+    onEvent: (cb) => {
+      const listener = (_e: Electron.IpcRendererEvent, ev: AgentEvent) => cb(ev);
+      ipcRenderer.on('agent:event', listener);
+      return () => ipcRenderer.removeListener('agent:event', listener);
+    },
   },
   artifacts: {
     create: (ws, board, input) => call('artifacts:create', ws, board, input),

@@ -134,3 +134,9 @@ textarea {
 .md-body hr { border: 0; border-top: 1px solid var(--border-subtle); margin: 1.2em 0; }
 
 .mermaid-body svg { max-width: 100%; height: auto; }
+
+/* Conversation replies: same markdown, tighter. */
+.md-compact { font-size: 13.5px; line-height: 1.55; }
+.md-compact p, .md-compact ul, .md-compact ol, .md-compact pre, .md-compact table, .md-compact blockquote { margin-bottom: 0.55em; }
+.md-compact > :last-child { margin-bottom: 0; }
+.md-compact h1, .md-compact h2, .md-compact h3 { font-size: 13.5px; margin: 0.6em 0 0.3em; }

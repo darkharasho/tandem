@@ -8,8 +8,15 @@ import { MarkdownArtifact } from './MarkdownArtifact';
 import { MermaidArtifact } from './MermaidArtifact';
 
 export const HEADER_H = 32;
+/** Card chrome around the body: the header plus the 1px top and bottom borders. */
+export const CHROME_H = HEADER_H + 2;
 
 export type ResizeEdge = 'r' | 'b' | 'rb';
+export type FitMode = 'exact' | 'grow';
+export interface FitRequest {
+  token: number;
+  mode: FitMode;
+}
 
 interface Props {
   workspaceId: string;
@@ -20,14 +27,14 @@ interface Props {
   selected: boolean;
   /** True while any card is being dragged or resized. */
   inert: boolean;
-  /** Fit to content as soon as the content reports its size (new cards). */
-  autoFit: boolean;
+  /** Fit once the content next reports its size: exactly for new cards, height-only growth after updates. */
+  fitRequest?: FitRequest;
   onHeaderPointerDown(e: React.PointerEvent, id: string): void;
   onResizePointerDown(e: React.PointerEvent, id: string, edge: ResizeEdge): void;
   onSelect(id: string, additive: boolean): void;
   onRename(id: string, title: string): void;
   onDelete(id: string): void;
-  onFit(id: string, content: { w: number; h: number }): void;
+  onFit(id: string, content: { w: number; h: number }, mode: FitMode): void;
   onZoomWheel(deltaY: number, clientX: number, clientY: number): void;
 }
 
@@ -45,18 +52,22 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
   const [emitted, setEmitted] = useState<{ n: number; data: string } | null>(null);
   const [reload, setReload] = useState(0);
   const contentSize = useRef<{ w: number; h: number } | null>(null);
-  const autoFitPending = useRef(p.autoFit);
+  const pendingFit = useRef<FitMode | null>(null);
+  useEffect(() => {
+    if (p.fitRequest) pendingFit.current = p.fitRequest.mode;
+  }, [p.fitRequest?.token]); // eslint-disable-line react-hooks/exhaustive-deps
   const onContent = (s: { w: number; h: number }) => {
     contentSize.current = s;
-    if (autoFitPending.current && s.w > 0 && s.h > 0) {
-      autoFitPending.current = false;
-      p.onFit(a.id, s);
+    if (pendingFit.current && s.w > 0 && s.h > 0) {
+      const mode = pendingFit.current;
+      pendingFit.current = null;
+      p.onFit(a.id, s, mode);
     }
   };
   const source = useSource(p.workspaceId, p.boardId, a);
 
   // A new version or a reload starts with a clean slate.
-  useEffect(() => setError(null), [a.version, reload]);
+  useEffect(() => setError(null), [a.version, a.updatedAt, reload]);
 
   // Flash the event pill briefly after each tandem.emit().
   useEffect(() => {
@@ -65,7 +76,9 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
     return () => clearTimeout(t);
   }, [emitted]);
 
-  const src = a.kind === 'html' ? `${window.tandem.artifacts.url(p.workspaceId, p.boardId, a.id, a.version)}?r=${reload}` : '';
+  // updatedAt changes when a version is amended, so the frame reloads even though the number didn't.
+  const rev = `${a.version}-${a.updatedAt}-${reload}`;
+  const src = a.kind === 'html' ? `${window.tandem.artifacts.url(p.workspaceId, p.boardId, a.id, a.version)}?r=${encodeURIComponent(rev)}` : '';
 
   return (
     // Outer box positions the card and holds the resize handles, which straddle
@@ -126,7 +139,7 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
 
         <div className="flex items-center" onPointerDown={(e) => e.stopPropagation()}>
           {(a.kind === 'html' || a.kind === 'diagram') && (
-            <HeaderButton label="Fit to content" onClick={() => contentSize.current && p.onFit(a.id, contentSize.current)}>
+            <HeaderButton label="Fit to content" onClick={() => contentSize.current && p.onFit(a.id, contentSize.current, 'exact')}>
               <Maximize2 size={12} />
             </HeaderButton>
           )}
@@ -144,7 +157,7 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
       <div className="relative min-h-0 flex-1">
         {a.kind === 'html' ? (
           <HtmlArtifact
-            key={`${a.version}-${reload}`}
+            key={rev}
             src={src}
             title={a.title}
             inert={p.inert}
@@ -199,7 +212,7 @@ function useSource(workspaceId: string, boardId: string, a: Artifact): string | 
     return () => {
       alive = false;
     };
-  }, [workspaceId, boardId, a.id, a.kind, a.version]);
+  }, [workspaceId, boardId, a.id, a.kind, a.version, a.updatedAt]);
   return source;
 }
 

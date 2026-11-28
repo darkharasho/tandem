@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MIN_H, MIN_W, fitFrame, moveFrames, placeNew, pressSelection, resizeFrame } from '../src/lib/frames';
+import { MIN_H, MIN_W, fitFrame, growFrame, moveFrames, placeNew, pressSelection, resizeFrame } from '../src/lib/frames';
 
 const f = { x: 10, y: 20, w: 400, h: 300 };
 
@@ -22,6 +22,12 @@ describe('frames', () => {
     expect(fitFrame(f, { w: 20, h: 500 }, 32)).toMatchObject({ w: MIN_W });
     expect(fitFrame(f, { w: 640, h: 10 }, 32)).toEqual({ ...f, w: 640, h: MIN_H });
     expect(fitFrame(f, { w: 99999, h: 99999 }, 32)).toMatchObject({ w: 2400, h: 2400 });
+  });
+
+  it('grows height only, never shrinks', () => {
+    expect(growFrame(f, 400, 34)).toEqual({ ...f, h: 434 });
+    expect(growFrame(f, 100, 34)).toBe(f);
+    expect(growFrame(f, 99999, 34).h).toBe(2400);
   });
 
   it('selects on press', () => {

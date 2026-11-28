@@ -30,6 +30,12 @@ export function fitFrame(f: Frame, content: { w: number; h: number }, headerH: n
   };
 }
 
+/** Only ever makes a card taller, so the content fits; leaves width (and hand-made extra room) alone. */
+export function growFrame(f: Frame, contentH: number, headerH: number): Frame {
+  const want = Math.round(Math.min(MAX_FIT, contentH + headerH));
+  return want > f.h ? { ...f, h: want } : f;
+}
+
 /**
  * What a press on card `id` selects. A plain press on an already-selected card
  * keeps the group (so it can be dragged together); shift toggles membership.

@@ -9,6 +9,7 @@
 //         artifacts/<artifactId>/
 //           v1.html, v2.html …    one file per source version
 //           layout.json           hand-placed diagram nodes (not versioned)
+//         conversation.json       the board's conversation + agent session id
 //     .trash/<id>-<timestamp>/    deleted workspaces/boards (never hard-deleted)
 //
 // No Electron imports, so it runs under plain Node in tests.
@@ -24,6 +25,7 @@ import {
   type Frame,
   type NewArtifact,
   type Board,
+  type Conversation,
   type Viewport,
   type Workspace,
   type WorkspaceSummary,
@@ -36,6 +38,7 @@ const MAX_NAME = 120;
 /** Generous, but stops a runaway generation from writing gigabytes. */
 export const MAX_SOURCE_BYTES = 2 * 1024 * 1024;
 const MIN_SIZE = 80;
+const MAX_MESSAGES = 500;
 const MAX_SIZE = 8000;
 const MAX_COORD = 1e6;
 
@@ -361,13 +364,16 @@ export class WorkspaceStore {
     }
   }
 
-  /** Writes a new version; older versions stay on disk. */
-  async updateArtifactSource(wsId: string, boardId: string, artifactId: string, source: string): Promise<Artifact> {
+  /**
+   * Writes a new version; older versions stay on disk. With `amend`, rewrites
+   * the latest version in place instead (several edits that make up one change).
+   */
+  async updateArtifactSource(wsId: string, boardId: string, artifactId: string, source: string, opts: { amend?: boolean } = {}): Promise<Artifact> {
     checkSource(source);
     return this.withLock(wsId, async () => {
       const { board, artifact } = await this.findArtifact(wsId, boardId, artifactId);
       const at = this.stamp();
-      const next = { ...artifact, version: artifact.version + 1, updatedAt: at };
+      const next = { ...artifact, version: opts.amend ? artifact.version : artifact.version + 1, updatedAt: at };
       await writeTextAtomic(this.sourceFile(wsId, boardId, next, next.version), source);
       await this.writeBoard(wsId, { ...board, updatedAt: at, artifacts: board.artifacts.map((a) => (a.id === artifactId ? next : a)) });
       return next;
@@ -394,6 +400,33 @@ export class WorkspaceStore {
         ...board,
         artifacts: board.artifacts.map((a) => (clean[a.id] ? { ...a, ...clean[a.id] } : a)),
       });
+    });
+  }
+
+  // ── Conversation ─────────────────────────────────────────────────────────
+
+  private conversationFile(wsId: string, boardId: string) {
+    return path.join(this.boardDir(wsId, boardId), 'conversation.json');
+  }
+
+  async readConversation(wsId: string, boardId: string): Promise<Conversation> {
+    await this.getBoard(wsId, boardId);
+    try {
+      const c = JSON.parse(await fs.readFile(this.conversationFile(wsId, boardId), 'utf8')) as Conversation;
+      return { sessionId: typeof c.sessionId === 'string' ? c.sessionId : undefined, messages: Array.isArray(c.messages) ? c.messages : [] };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT' || err instanceof SyntaxError) return { messages: [] };
+      throw err;
+    }
+  }
+
+  /** Read-modify-write under the workspace lock. Keeps the most recent MAX_MESSAGES. */
+  async updateConversation(wsId: string, boardId: string, fn: (c: Conversation) => Conversation): Promise<Conversation> {
+    return this.withLock(wsId, async () => {
+      const next = fn(await this.readConversation(wsId, boardId));
+      const trimmed = { ...next, messages: next.messages.slice(-MAX_MESSAGES) };
+      await writeJsonAtomic(this.conversationFile(wsId, boardId), trimmed);
+      return trimmed;
     });
   }
 

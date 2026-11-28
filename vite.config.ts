@@ -13,7 +13,8 @@ export default defineConfig({
         onstart(args) {
           args.startup(['.', '--no-sandbox']);
         },
-        vite: { build: { rollupOptions: { external: ['electron'] } } },
+        // The agent SDK stays a runtime dependency: it locates its platform's Claude Code binary from its own package dir.
+        vite: { build: { rollupOptions: { external: ['electron', '@anthropic-ai/claude-agent-sdk'] } } },
       },
       {
         entry: 'electron/preload.ts',

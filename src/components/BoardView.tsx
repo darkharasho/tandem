@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Board, Frame, Viewport } from '../../shared/types';
 import { wheelZoomFactor } from '../lib/viewport';
-import { fitFrame, moveFrames, placeNew, pressSelection, resizeFrame, type Edge } from '../lib/frames';
+import { fitFrame, growFrame, moveFrames, placeNew, pressSelection, resizeFrame, type Edge } from '../lib/frames';
 import type { Sample } from '../lib/samples';
-import { ArtifactCard, HEADER_H } from './artifacts/ArtifactCard';
+import { ArtifactCard, CHROME_H, type FitMode, type FitRequest } from './artifacts/ArtifactCard';
 import { BoardCanvas, useCanvasZoom, type CanvasControls } from './BoardCanvas';
 import { InsertMenu } from './InsertMenu';
 
 const api = window.tandem;
 const DRAG_SLOP = 3;
+
+/** Dispatch on window with `{ artifactId }` to select an artifact and bring it into view. */
+export const REVEAL_EVENT = 'tandem:reveal';
+export const revealArtifact = (artifactId: string) =>
+  window.dispatchEvent(new CustomEvent(REVEAL_EVENT, { detail: { artifactId } }));
 
 interface Props {
   workspaceId: string;
@@ -20,8 +25,50 @@ interface Props {
 export function BoardView({ workspaceId, board, onBoardChange, onError }: Props) {
   const controls = useRef<CanvasControls | null>(null);
   const [selection, setSelection] = useState<string[]>([]);
-  // Cards created this session fit themselves once their content has a size.
-  const [fresh, setFresh] = useState<Set<string>>(() => new Set());
+  // Cards fit themselves once their content has a size: new ones exactly,
+  // ones the agent just revised by growing taller if they need to.
+  const [fits, setFits] = useState<Record<string, FitRequest>>({});
+  const requestFit = useCallback(
+    (id: string, mode: FitMode) => setFits((f) => ({ ...f, [id]: { token: (f[id]?.token ?? 0) + 1, mode } })),
+    [],
+  );
+
+  // The agent edits the board from the main process; mirror its changes here.
+  const boardRef = useRef(board);
+  boardRef.current = board;
+  useEffect(
+    () =>
+      api.agent.onEvent((e) => {
+        if (e.workspaceId !== workspaceId || e.boardId !== board.id) return;
+        if (e.type === 'artifact' && e.op === 'created') {
+          onBoardChange((b) => (b.artifacts.some((a) => a.id === e.artifact.id) ? b : { ...b, artifacts: [...b.artifacts, e.artifact] }));
+          requestFit(e.artifact.id, 'exact');
+          // Let the card mount before panning to it.
+          requestAnimationFrame(() => controls.current?.reveal(e.artifact));
+        } else if (e.type === 'artifact') {
+          onBoardChange((b) => ({ ...b, artifacts: b.artifacts.map((a) => (a.id === e.artifact.id ? e.artifact : a)) }));
+          requestFit(e.artifact.id, 'grow');
+        } else if (e.type === 'removed') {
+          const gone = new Set(e.ids);
+          onBoardChange((b) => ({ ...b, artifacts: b.artifacts.filter((a) => !gone.has(a.id)) }));
+          setSelection((sel) => sel.filter((id) => !gone.has(id)));
+        }
+      }),
+    [workspaceId, board.id, onBoardChange, requestFit],
+  );
+
+  // "Show me" requests (e.g. clicking an activity chip in the conversation).
+  useEffect(() => {
+    const onReveal = (ev: Event) => {
+      const id = (ev as CustomEvent<{ artifactId: string }>).detail?.artifactId;
+      const a = boardRef.current.artifacts.find((x) => x.id === id);
+      if (!a) return;
+      setSelection([a.id]);
+      controls.current?.reveal(a);
+    };
+    window.addEventListener(REVEAL_EVENT, onReveal);
+    return () => window.removeEventListener(REVEAL_EVENT, onReveal);
+  }, []);
 
   const saveViewport = (vp: Viewport) => {
     api.boards.saveViewport(workspaceId, board.id, vp).catch(onError);
@@ -37,7 +84,7 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
         frame: placeNew(center, s.size, board.artifacts.length),
       });
       onBoardChange((b) => ({ ...b, artifacts: [...b.artifacts, a] }));
-      setFresh((f) => new Set(f).add(a.id));
+      requestFit(a.id, 'exact');
       setSelection([a.id]);
     } catch (err) {
       onError(err);
@@ -91,7 +138,7 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
         onRemove={remove}
         onError={onError}
         controls={controls}
-        fresh={fresh}
+        fits={fits}
       />
     </BoardCanvas>
   );
@@ -106,11 +153,11 @@ interface LayerProps {
   onRemove: (ids: string[]) => void;
   onError: (err: unknown) => void;
   controls: React.RefObject<CanvasControls | null>;
-  fresh: Set<string>;
+  fits: Record<string, FitRequest>;
 }
 
 /** Lives inside the canvas so it can read the zoom for pointer → world conversion. */
-function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardChange, onRemove, onError, controls, fresh }: LayerProps) {
+function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardChange, onRemove, onError, controls, fits }: LayerProps) {
   const zoom = useCanvasZoom();
   const [live, setLive] = useState<Record<string, Frame> | null>(null);
   const [interacting, setInteracting] = useState(false);
@@ -208,9 +255,11 @@ function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardCha
   const onDelete = useCallback((id: string) => onRemove([id]), [onRemove]);
 
   const onFit = useCallback(
-    (id: string, content: { w: number; h: number }) => {
+    (id: string, content: { w: number; h: number }, mode: FitMode) => {
       const a = cur.current.board.artifacts.find((x) => x.id === id);
-      if (a) commitFrames({ [id]: fitFrame(a, content, HEADER_H) });
+      if (!a) return;
+      const next = mode === 'exact' ? fitFrame(a, { w: content.w + 2, h: content.h }, CHROME_H) : growFrame(a, content.h, CHROME_H);
+      if (next.w !== a.w || next.h !== a.h) commitFrames({ [id]: next });
     },
     [commitFrames],
   );
@@ -232,7 +281,7 @@ function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardCha
           z={zOrder.indexOf(a.id) + 1}
           selected={selection.includes(a.id)}
           inert={interacting}
-          autoFit={fresh.has(a.id)}
+          fitRequest={fits[a.id]}
           onHeaderPointerDown={onHeaderPointerDown}
           onResizePointerDown={onResizePointerDown}
           onSelect={select}

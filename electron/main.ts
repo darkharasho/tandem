@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, protocol, screen, session, shell } from 'e
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StoreError, WorkspaceStore } from './services/workspaceStore';
+import { AgentRunner, BusyError } from './services/agent/runner';
 import { MIN_H, MIN_W, defaultBounds, isVisibleOn, loadWindowState, saveWindowState } from './services/windowState';
 import {
   ARTIFACT_CSP,
@@ -25,6 +26,10 @@ const CHROME_BG = '#181c23';
 const CHROME_FG = '#c9d0da';
 
 let mainWindow: BrowserWindow | null = null;
+
+const agent = new AgentRunner(store, (e) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('agent:event', e);
+});
 
 // Must happen before `ready`. `standard` gives artifact documents a normal URL
 // model; they still get an opaque origin because the iframe is sandboxed.
@@ -141,6 +146,7 @@ function handle<A extends unknown[], T>(channel: string, fn: (...args: A) => Pro
       return { ok: true, value: await fn(...(args as A)) };
     } catch (err) {
       if (err instanceof StoreError) return { ok: false, code: err.code, message: err.message };
+      if (err instanceof BusyError) return { ok: false, code: 'busy', message: err.message };
       console.error(`[ipc] ${channel} failed`, err);
       return { ok: false, code: 'internal', message: err instanceof Error ? err.message : String(err) };
     }
@@ -171,6 +177,11 @@ function registerIpc() {
     store.setArtifactFrames(ws, board, frames),
   );
   handle('artifacts:remove', (ws: string, board: string, ids: string[]) => store.removeArtifacts(ws, board, ids));
+  handle('agent:conversation', (ws: string, board: string) => store.readConversation(ws, board));
+  handle('agent:send', (ws: string, board: string, text: string) => agent.send(ws, board, text));
+  handle('agent:stop', (ws: string, board: string) => agent.stop(ws, board));
+  handle('agent:running', (ws: string, board: string) => agent.isRunning(ws, board));
+  handle('agent:reset', (ws: string, board: string) => agent.reset(ws, board));
   handle('artifacts:layout', (ws: string, board: string, id: string) => store.readArtifactLayout(ws, board, id));
   handle('artifacts:saveLayout', (ws: string, board: string, id: string, layout: DiagramLayout) =>
     store.saveArtifactLayout(ws, board, id, layout),
@@ -186,6 +197,8 @@ app.whenReady().then(() => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
+
+app.on('before-quit', () => agent.stopAll());
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

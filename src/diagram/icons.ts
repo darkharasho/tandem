@@ -1,3 +1,4 @@
+import type { IconName } from '../../shared/diagram';
 import {
   Bell, Bot, Box, Brain, Calendar, ChartColumn, Check, Clock, Cloud, Code, Cpu, CreditCard, Database, Download, Eye,
   File, Filter, Flag, Folder, GitBranch, Globe, Heart, House, Image, Inbox, KeyRound, Layers, Link, Lock, Mail,
@@ -8,10 +9,10 @@ import {
 
 /**
  * Icons a diagram node can name with `"icon": "<name>"`. A curated set keeps the
- * bundle small and gives the AI a short, predictable vocabulary; add entries
- * here to extend it.
+ * bundle small and gives the AI a short, predictable vocabulary; to extend it,
+ * add the name to ICON_NAMES in shared/diagram.ts and map it here.
  */
-export const DIAGRAM_ICONS: Record<string, LucideIcon> = {
+export const DIAGRAM_ICONS: Record<IconName, LucideIcon> = {
   alert: TriangleAlert, bell: Bell, bot: Bot, box: Box, brain: Brain, calendar: Calendar, chart: ChartColumn,
   check: Check, clock: Clock, cloud: Cloud, code: Code, cpu: Cpu, card: CreditCard, database: Database,
   download: Download, eye: Eye, file: File, filter: Filter, flag: Flag, folder: Folder, branch: GitBranch,

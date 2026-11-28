@@ -35,6 +35,12 @@ export type ShapeName = (typeof SHAPES)[number];
 export const TONES = ['gold', 'blue', 'green', 'violet', 'red', 'teal', 'pink', 'slate'] as const;
 export type ToneName = (typeof TONES)[number];
 
+/** Icon names a node may use (rendered with lucide icons in src/diagram/icons.ts). */
+export const ICON_NAMES = [
+  'alert', 'bell', 'bot', 'box', 'brain', 'calendar', 'chart', 'check', 'clock', 'cloud', 'code', 'cpu', 'card', 'database', 'download', 'eye', 'file', 'filter', 'flag', 'folder', 'branch', 'globe', 'heart', 'home', 'image', 'inbox', 'key', 'layers', 'link', 'lock', 'mail', 'message', 'monitor', 'package', 'phone', 'play', 'refresh', 'rocket', 'search', 'send', 'server', 'settings', 'shield', 'cart', 'mobile', 'sparkles', 'star', 'terminal', 'upload', 'user', 'users', 'webhook', 'wifi', 'workflow', 'x', 'zap',
+] as const;
+export type IconName = (typeof ICON_NAMES)[number];
+
 export const DIRECTIONS = ['LR', 'TB', 'RL', 'BT'] as const;
 export type Direction = (typeof DIRECTIONS)[number];
 

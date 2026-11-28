@@ -1,0 +1,217 @@
+// Runs conversation turns with the Claude Agent SDK, one board at a time.
+//
+// The agent gets no built-in tools (no shell, no files, no web): only the
+// board's canvas tools, pre-approved, with everything else denied. It uses the
+// user's own Claude Code sign-in. Each board keeps an SDK session id so the
+// model carries its own history across turns and app restarts.
+
+import crypto from 'node:crypto';
+import path from 'node:path';
+import type { AgentEvent, ConversationMessage } from '../../../shared/types';
+import type { WorkspaceStore } from '../workspaceStore';
+import { CanvasTools } from './canvasTools';
+import { buildCanvasServer, CANVAS_SERVER, CANVAS_TOOL_NAMES } from './agentTools';
+import { SYSTEM_PROMPT, boardNote } from './prompt';
+
+export const MODEL = 'claude-opus-5-5';
+const EFFORT = 'high';
+const MAX_TURNS = 40;
+const RECAP_MESSAGES = 16;
+
+/** The slice of the SDK's `query` the runner uses; swapped out in tests. */
+export type QueryFn = (args: { prompt: string; options: Record<string, unknown> }) => AsyncIterable<unknown>;
+
+export class BusyError extends Error {}
+
+type Emit = (e: AgentEvent) => void;
+
+const key = (ws: string, board: string) => `${ws}/${board}`;
+const now = () => new Date().toISOString();
+
+/** Turns SDK/CLI failures into something a person can act on. */
+export function friendlyError(raw: string): string {
+  if (/ENOENT|ENOTDIR|spawn/i.test(raw)) {
+    return 'Could not start Claude Code. Tandem runs the agent through Claude Code; make sure it can start on this machine.';
+  }
+  if (/auth|log ?in|credential|401|unauthori[sz]ed|api key/i.test(raw)) {
+    return 'Claude Code is not signed in. Run `claude` in a terminal once to sign in, then try again.';
+  }
+  if (/rate.?limit|429|overloaded|529/i.test(raw)) return 'Claude is busy or rate-limited right now. Try again in a moment.';
+  return raw.length > 400 ? raw.slice(0, 400) + '…' : raw;
+}
+
+/** A short transcript to restart from when the SDK session can't be resumed. */
+export function recap(messages: ConversationMessage[]): string {
+  const recent = messages.slice(-RECAP_MESSAGES);
+  if (recent.length === 0) return '';
+  const lines = recent.map((m) => `${m.role === 'user' ? 'User' : 'You'}: ${m.text.trim() || '(no text)'}`);
+  return `[Earlier in this conversation]\n${lines.join('\n')}\n[End of earlier conversation]\n\n`;
+}
+
+interface Run {
+  abort: AbortController;
+  stopped: boolean;
+}
+
+export class AgentRunner {
+  private runs = new Map<string, Run>();
+
+  constructor(
+    private store: WorkspaceStore,
+    private emit: Emit,
+    private queryFn: () => Promise<QueryFn> = async () => (await import('@anthropic-ai/claude-agent-sdk')).query as unknown as QueryFn,
+  ) {}
+
+  isRunning(ws: string, board: string): boolean {
+    return this.runs.has(key(ws, board));
+  }
+
+  stop(ws: string, board: string): void {
+    const run = this.runs.get(key(ws, board));
+    if (!run) return;
+    run.stopped = true;
+    run.abort.abort();
+  }
+
+  stopAll(): void {
+    for (const run of this.runs.values()) {
+      run.stopped = true;
+      run.abort.abort();
+    }
+  }
+
+  async reset(ws: string, board: string): Promise<void> {
+    if (this.isRunning(ws, board)) throw new BusyError('Stop the current reply first.');
+    await this.store.updateConversation(ws, board, () => ({ messages: [] }));
+  }
+
+  /** Records the user's message and starts the turn in the background. */
+  async send(ws: string, board: string, text: string): Promise<void> {
+    const k = key(ws, board);
+    if (this.runs.has(k)) throw new BusyError('Tandem is still answering on this board.');
+    const clean = text.trim();
+    if (!clean) return;
+    const run: Run = { abort: new AbortController(), stopped: false };
+    this.runs.set(k, run);
+    try {
+      const user: ConversationMessage = { id: crypto.randomUUID(), role: 'user', text: clean, at: now() };
+      const conv = await this.store.updateConversation(ws, board, (c) => ({ ...c, messages: [...c.messages, user] }));
+      const assistantId = crypto.randomUUID();
+      this.emit({ workspaceId: ws, boardId: board, type: 'start', user, assistantId });
+      void this.turn(ws, board, run, conv.sessionId, conv.messages.slice(0, -1), user, assistantId).finally(() =>
+        this.runs.delete(k),
+      );
+    } catch (err) {
+      this.runs.delete(k);
+      throw err;
+    }
+  }
+
+  private async turn(
+    ws: string,
+    board: string,
+    run: Run,
+    sessionId: string | undefined,
+    earlier: ConversationMessage[],
+    user: ConversationMessage,
+    assistantId: string,
+  ): Promise<void> {
+    const base = { workspaceId: ws, boardId: board };
+    const activity: NonNullable<ConversationMessage['activity']> = [];
+    let text = '';
+    let newSession: string | undefined;
+    let error: string | undefined;
+
+    const tools = new CanvasTools(this.store, ws, board, {
+      activity: (item) => {
+        activity.push(item);
+        this.emit({ ...base, type: 'activity', item });
+      },
+      artifact: (op, artifact) => this.emit({ ...base, type: 'artifact', op, artifact }),
+      removed: (ids) => this.emit({ ...base, type: 'removed', ids }),
+    });
+
+    const attempt = async (resume: string | undefined, prefix: string) => {
+      const workspace = await this.store.get(ws);
+      const b = await this.store.getBoard(ws, board);
+      const prompt = `${prefix}${boardNote(b.name, b.artifacts)}\n\n${user.text}`;
+      const options: Record<string, unknown> = {
+        systemPrompt: SYSTEM_PROMPT,
+        model: MODEL,
+        effort: EFFORT,
+        thinking: { type: 'adaptive' },
+        // No built-in tools, no user/project settings, hooks or plugins: the
+        // canvas tools are the whole toolbox, and only they are pre-approved.
+        tools: [],
+        settingSources: [],
+        mcpServers: { [CANVAS_SERVER]: buildCanvasServer(tools) },
+        allowedTools: CANVAS_TOOL_NAMES,
+        permissionMode: 'dontAsk',
+        includePartialMessages: true,
+        maxTurns: MAX_TURNS,
+        abortController: run.abort,
+        // Stable per workspace, so sessions can be resumed later.
+        cwd: path.join(this.store.root, workspace.id),
+        ...(resume ? { resume } : {}),
+      };
+
+      const q = (await this.queryFn())({ prompt, options });
+      let blockHadText = false;
+      for await (const raw of q) {
+        const msg = raw as Record<string, any>;
+        if (msg.type === 'system' && msg.subtype === 'init' && typeof msg.session_id === 'string') {
+          newSession = msg.session_id;
+        } else if (msg.type === 'stream_event' && !msg.parent_tool_use_id) {
+          const ev = msg.event;
+          if (ev?.type === 'content_block_start') {
+            blockHadText = false;
+          } else if (ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && typeof ev.delta.text === 'string') {
+            // Separate text from different blocks (text → tool call → text) with a blank line.
+            const delta = !blockHadText && text && !text.endsWith('\n\n') ? `\n\n${ev.delta.text}` : ev.delta.text;
+            blockHadText = true;
+            text += delta;
+            this.emit({ ...base, type: 'text', delta });
+          }
+        } else if (msg.type === 'result') {
+          if (msg.subtype !== 'success' || msg.is_error) {
+            const reason = typeof msg.result === 'string' && msg.result ? msg.result : String(msg.subtype ?? 'error');
+            throw new Error(reason);
+          }
+        }
+      }
+    };
+
+    try {
+      try {
+        await attempt(sessionId, '');
+      } catch (err) {
+        // A session that can't be resumed (cleared, moved machines…): start a
+        // fresh one with a short recap, as long as nothing has happened yet.
+        if (!sessionId || run.stopped || text || activity.length) throw err;
+        newSession = undefined;
+        await attempt(undefined, recap(earlier));
+      }
+    } catch (err) {
+      if (!run.stopped) error = friendlyError(err instanceof Error ? err.message : String(err));
+    }
+
+    const message: ConversationMessage = {
+      id: assistantId,
+      role: 'assistant',
+      text: text.trim(),
+      at: now(),
+      ...(activity.length ? { activity } : {}),
+      ...(error ? { error } : {}),
+      ...(run.stopped ? { stopped: true } : {}),
+    };
+    try {
+      await this.store.updateConversation(ws, board, (c) => ({
+        sessionId: newSession ?? c.sessionId,
+        messages: [...c.messages, message],
+      }));
+    } catch (err) {
+      console.error('[agent] could not save the reply', err);
+    }
+    this.emit({ ...base, type: 'done', message });
+  }
+}

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Maximize, Minus, Plus, Sparkles } from 'lucide-react';
-import type { Viewport } from '../../shared/types';
-import { DEFAULT_VIEWPORT, panBy, screenToWorld, wheelZoomFactor, zoomAt } from '../lib/viewport';
+import type { Frame, Viewport } from '../../shared/types';
+import { DEFAULT_VIEWPORT, panBy, revealViewport, screenToWorld, wheelZoomFactor, zoomAt } from '../lib/viewport';
 
 /** Imperative hooks the board uses to drive the canvas. */
 export interface CanvasControls {
@@ -9,6 +9,8 @@ export interface CanvasControls {
   zoomAtClient(factor: number, clientX: number, clientY: number): void;
   /** The world point at the centre of the visible canvas. */
   worldCenter(): { x: number; y: number };
+  /** Smoothly brings a world rect into view (no-op if it's already visible). */
+  reveal(frame: Frame): void;
 }
 
 const ZoomContext = createContext(1);
@@ -76,6 +78,8 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
     setVp((v) => zoomAt(v, v.zoom * factor, sx ?? r.width / 2, sy ?? r.height / 2));
   }, []);
 
+  const anim = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(anim.current), []);
   const vpRef = useRef(vp);
   vpRef.current = vp;
   useEffect(() => {
@@ -88,6 +92,22 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
       worldCenter() {
         const r = ref.current?.getBoundingClientRect();
         return screenToWorld(vpRef.current, (r?.width ?? 0) / 2, (r?.height ?? 0) / 2);
+      },
+      reveal(frame) {
+        const r = ref.current?.getBoundingClientRect();
+        if (!r) return;
+        const from = vpRef.current;
+        const to = revealViewport(from, frame, r.width, r.height);
+        if (to === from) return;
+        cancelAnimationFrame(anim.current);
+        const t0 = performance.now();
+        const step = (t: number) => {
+          const k = Math.min(1, (t - t0) / 320);
+          const e = 1 - Math.pow(1 - k, 3); // ease-out cubic
+          setVp({ x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e, zoom: from.zoom + (to.zoom - from.zoom) * e });
+          if (k < 1) anim.current = requestAnimationFrame(step);
+        };
+        anim.current = requestAnimationFrame(step);
       },
     };
     return () => {

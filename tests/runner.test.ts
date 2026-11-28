@@ -1,0 +1,154 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { AgentEvent } from '../shared/types';
+import { WorkspaceStore } from '../electron/services/workspaceStore';
+import { AgentRunner, BusyError, friendlyError, recap, type QueryFn } from '../electron/services/agent/runner';
+
+let root: string;
+let store: WorkspaceStore;
+let ws: string;
+let board: string;
+let events: AgentEvent[];
+let calls: { prompt: string; options: Record<string, unknown> }[];
+
+beforeEach(async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'tandem-runner-'));
+  store = new WorkspaceStore(root);
+  const w = await store.create('W');
+  ws = w.id;
+  board = w.boards[0].id;
+  events = [];
+  calls = [];
+});
+afterEach(() => fs.rm(root, { recursive: true, force: true }));
+
+const text = (t: string) => ({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', delta: { type: 'text_delta', text: t } } });
+const blockStart = { type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_start' } };
+const init = (id: string) => ({ type: 'system', subtype: 'init', session_id: id });
+const ok = { type: 'result', subtype: 'success', is_error: false, result: '' };
+
+/** A fake `query`: each call plays the next script (an array of messages, or an Error to throw). */
+function fake(...scripts: (unknown[] | Error)[]): () => Promise<QueryFn> {
+  let n = 0;
+  const fn: QueryFn = (args) => {
+    calls.push(args);
+    const script = scripts[n++];
+    return (async function* () {
+      if (script instanceof Error) throw script;
+      for (const m of script ?? []) {
+        if ((args.options.abortController as AbortController).signal.aborted) throw new Error('aborted');
+        await new Promise((r) => setTimeout(r, 1));
+        yield m;
+      }
+    })();
+  };
+  return async () => fn;
+}
+
+function runner(q: () => Promise<QueryFn>) {
+  return new AgentRunner(store, (e) => events.push(e), q);
+}
+
+const done = () =>
+  new Promise<Extract<AgentEvent, { type: 'done' }>>((resolve) => {
+    const check = () => {
+      const d = events.find((e) => e.type === 'done');
+      if (d) resolve(d as Extract<AgentEvent, { type: 'done' }>);
+      else setTimeout(check, 2);
+    };
+    check();
+  });
+
+describe('AgentRunner', () => {
+  it('streams text, saves both messages and the session id', async () => {
+    const r = runner(fake([init('s1'), blockStart, text('Made a '), text('chart.'), blockStart, text('Try it.'), ok]));
+    await r.send(ws, board, '  build a chart  ');
+    const d = await done();
+    expect(d.message.text).toBe('Made a chart.\n\nTry it.');
+    expect(events[0]).toMatchObject({ type: 'start', user: { role: 'user', text: 'build a chart' } });
+    const conv = await store.readConversation(ws, board);
+    expect(conv.sessionId).toBe('s1');
+    expect(conv.messages.map((m) => m.role)).toEqual(['user', 'assistant']);
+    expect(r.isRunning(ws, board)).toBe(false);
+  });
+
+  it('locks the agent down to the canvas tools and includes the board note', async () => {
+    const r = runner(fake([init('s1'), ok]));
+    await r.send(ws, board, 'hi');
+    await done();
+    const { prompt, options } = calls[0];
+    expect(prompt).toMatch(/^\[Board "Board 1": empty\]\n\nhi$/);
+    expect(options.tools).toEqual([]);
+    expect(options.settingSources).toEqual([]);
+    expect(options.permissionMode).toBe('dontAsk');
+    expect(options.allowedTools).toEqual(expect.arrayContaining(['mcp__canvas__create_artifact']));
+    expect((options.allowedTools as string[]).every((t) => t.startsWith('mcp__canvas__'))).toBe(true);
+    expect(options.resume).toBeUndefined();
+  });
+
+  it('resumes the saved session next time', async () => {
+    await store.updateConversation(ws, board, (c) => ({ ...c, sessionId: 'old' }));
+    const r = runner(fake([init('old'), ok]));
+    await r.send(ws, board, 'again');
+    await done();
+    expect(calls[0].options.resume).toBe('old');
+  });
+
+  it('falls back to a fresh session with a recap when resume fails', async () => {
+    await store.updateConversation(ws, board, () => ({
+      sessionId: 'gone',
+      messages: [{ id: 'a', role: 'user', text: 'make a todo list', at: 'x' }],
+    }));
+    const r = runner(fake(new Error('No conversation found with session ID: gone'), [init('fresh'), text('ok'), ok]));
+    await r.send(ws, board, 'add dark mode');
+    const d = await done();
+    expect(d.message.error).toBeUndefined();
+    expect(calls).toHaveLength(2);
+    expect(calls[1].options.resume).toBeUndefined();
+    expect(calls[1].prompt).toContain('User: make a todo list');
+    expect((await store.readConversation(ws, board)).sessionId).toBe('fresh');
+  });
+
+  it('reports failures in plain words and keeps partial text', async () => {
+    const r = runner(fake([init('s'), text('Starting'), { type: 'result', subtype: 'error_during_execution', is_error: true, result: '401 Unauthorized' }]));
+    await r.send(ws, board, 'go');
+    const d = await done();
+    expect(d.message.text).toBe('Starting');
+    expect(d.message.error).toMatch(/not signed in/);
+  });
+
+  it('stops on request without an error', async () => {
+    const r = runner(fake([init('s'), text('a'), ...Array.from({ length: 200 }, () => text('.')), ok]));
+    await r.send(ws, board, 'go');
+    await new Promise((res) => setTimeout(res, 20));
+    r.stop(ws, board);
+    const d = await done();
+    expect(d.message.stopped).toBe(true);
+    expect(d.message.error).toBeUndefined();
+  });
+
+  it('allows one turn per board at a time', async () => {
+    const r = runner(fake([init('s'), ...Array.from({ length: 50 }, () => text('.')), ok]));
+    await r.send(ws, board, 'one');
+    await expect(r.send(ws, board, 'two')).rejects.toBeInstanceOf(BusyError);
+    await expect(r.reset(ws, board)).rejects.toBeInstanceOf(BusyError);
+    await done();
+  });
+});
+
+describe('helpers', () => {
+  it('maps common failures', () => {
+    expect(friendlyError('spawn claude ENOENT')).toMatch(/Could not start/);
+    expect(friendlyError('429 rate_limit_error')).toMatch(/busy/);
+    expect(friendlyError('something odd')).toBe('something odd');
+  });
+  it('recaps recent messages only', () => {
+    const msgs = Array.from({ length: 30 }, (_, i) => ({ id: `${i}`, role: 'user' as const, text: `m${i}`, at: '' }));
+    const r = recap(msgs);
+    expect(r).toContain('User: m29');
+    expect(r).not.toContain('User: m13');
+    expect(recap([])).toBe('');
+  });
+});

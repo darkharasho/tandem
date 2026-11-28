@@ -82,6 +82,44 @@ export interface PickedAnchor {
   rect: { x: number; y: number; w: number; h: number };
 }
 
+// ── Conversation with the agent ───────────────────────────────────────────
+
+/** Something the agent did to the board during a turn, shown as a chip in the rail. */
+export interface ActivityItem {
+  kind: 'created' | 'updated' | 'renamed' | 'deleted';
+  artifactId: string;
+  title: string;
+}
+
+export interface ConversationMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  at: string;
+  activity?: ActivityItem[];
+  /** Set when the turn failed; the text holds whatever arrived first. */
+  error?: string;
+  /** Set when the user pressed Stop. */
+  stopped?: boolean;
+}
+
+/** One board's conversation, kept in boards/<id>/conversation.json. */
+export interface Conversation {
+  /** Agent SDK session to resume, so the model keeps its own history. */
+  sessionId?: string;
+  messages: ConversationMessage[];
+}
+
+/** Streamed from the main process while a turn runs. */
+export type AgentEvent = { workspaceId: string; boardId: string } & (
+  | { type: 'start'; user: ConversationMessage; assistantId: string }
+  | { type: 'text'; delta: string }
+  | { type: 'activity'; item: ActivityItem }
+  | { type: 'artifact'; op: 'created' | 'updated'; artifact: Artifact }
+  | { type: 'removed'; ids: string[] }
+  | { type: 'done'; message: ConversationMessage }
+);
+
 /** The API the preload script exposes on `window.tandem`. */
 export interface TandemApi {
   platform: string;
@@ -99,6 +137,16 @@ export interface TandemApi {
     rename(workspaceId: string, boardId: string, name: string): Promise<Board>;
     remove(workspaceId: string, boardId: string): Promise<Workspace>;
     saveViewport(workspaceId: string, boardId: string, viewport: Viewport): Promise<void>;
+  };
+  agent: {
+    conversation(workspaceId: string, boardId: string): Promise<Conversation>;
+    /** Starts a turn; progress arrives through onEvent. Rejects if a turn is already running on this board. */
+    send(workspaceId: string, boardId: string, text: string): Promise<void>;
+    stop(workspaceId: string, boardId: string): Promise<void>;
+    running(workspaceId: string, boardId: string): Promise<boolean>;
+    /** Forgets the history and starts a fresh session. */
+    reset(workspaceId: string, boardId: string): Promise<void>;
+    onEvent(cb: (e: AgentEvent) => void): () => void;
   };
   artifacts: {
     create(workspaceId: string, boardId: string, input: NewArtifact): Promise<Artifact>;
