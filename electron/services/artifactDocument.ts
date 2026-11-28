@@ -250,3 +250,22 @@ export function errorDocument(message: string): string {
   const safe = message.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
   return `<!doctype html><meta charset="utf-8"><style>${FRAGMENT_STYLE}body{color:#d45c3c}</style><p>${safe}</p>`;
 }
+
+const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
+/**
+ * A standalone file for an exported artifact: no bridge, no canvas. HTML
+ * artifacts are their own source (fragments get the card's default look);
+ * native cards arrive as `snapshot`, their rendered body with styles inlined.
+ */
+export function exportDocument(kind: string, title: string, source: string, snapshot?: string): string {
+  const head = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>`;
+  if (kind === 'html') {
+    if (/<html[\s>]/i.test(source) || /^\s*<!doctype/i.test(source)) return source;
+    return `<!doctype html><html><head>${head}<style>${FRAGMENT_STYLE}</style></head><body>${source}</body></html>\n`;
+  }
+  const page = `html{color-scheme:dark}body{margin:0;min-height:100vh;display:flex;justify-content:safe center;align-items:flex-start;background:#161a20;padding:32px;box-sizing:border-box}.tandem-export{flex:none;border-radius:10px;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.35)}` +
+    // The same starting point the app's styles assume (snapshot.ts leaves out values equal to it).
+    `.tandem-export *{margin:0;padding:0;box-sizing:border-box;border:0 solid}.tandem-export :is(ul,ol){list-style:none}.tandem-export :is(h1,h2,h3,h4,h5,h6){font-size:inherit;font-weight:inherit}.tandem-export a{color:inherit;text-decoration:inherit}.tandem-export button{background:none;font:inherit;color:inherit}`;
+  return `<!doctype html><html><head>${head}<style>${page}</style></head><body><div class="tandem-export">${snapshot ?? ''}</div></body></html>\n`;
+}

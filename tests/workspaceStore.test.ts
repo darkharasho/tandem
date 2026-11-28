@@ -167,8 +167,8 @@ describe('artifacts', () => {
     const md = await store.createArtifact(ws, board, { kind: 'markdown', title: 'Note', source: '# hi', frame });
     const mm = await store.createArtifact(ws, board, { kind: 'mermaid', title: 'Flow', source: 'graph TD; A-->B', frame });
     const dir = path.join(root, ws, 'boards', board, 'artifacts');
-    expect(await fs.readdir(path.join(dir, md.id))).toEqual(['v1.md']);
-    expect(await fs.readdir(path.join(dir, mm.id))).toEqual(['v1.mmd']);
+    expect(await fs.readdir(path.join(dir, md.id))).toEqual(['history.json', 'v1.md']);
+    expect(await fs.readdir(path.join(dir, mm.id))).toEqual(['history.json', 'v1.mmd']);
   });
 
   it('keeps every version when the source changes', async () => {
@@ -250,7 +250,7 @@ describe('diagram layout', () => {
     await store.updateArtifactSource(ws.id, board, d.id, '{"nodes":[{"id":"a"},{"id":"b"}]}');
     expect(await store.readArtifactLayout(ws.id, board, d.id)).toEqual({ a: { x: 10, y: 20 } });
     const files = await fs.readdir(path.join(root, ws.id, 'boards', board, 'artifacts', d.id));
-    expect(files.sort()).toEqual(['layout.json', 'v1.json', 'v2.json']);
+    expect(files.sort()).toEqual(['history.json', 'layout.json', 'v1.json', 'v2.json']);
   });
 
   it('refuses a layout for non-diagram artifacts', async () => {
@@ -306,5 +306,66 @@ describe('plans in the store', () => {
     await s.editPlan(w.id, b, p.id, { steps: [{ id: 's1', title: 'new' }, { id: '', title: 'newer' }] });
     expect((await s.readPlan(w.id, b, p.id)).plan.steps.map((x) => x.id)).toEqual(['s1', 's3']);
     await expect(s.setPlanStep(w.id, b, p.id, 'zz', 'skipped')).rejects.toThrow(/not found/);
+  });
+});
+
+describe('artifact history', () => {
+  const frame = { x: 10, y: 20, w: 300, h: 200 };
+  const setup = async () => {
+    const ws = await store.create('History');
+    const board = ws.boards[0].id;
+    const a = await store.createArtifact(ws.id, board, { kind: 'markdown', title: 'Doc', source: 'one', frame }, { by: 'ai' });
+    return { ws: ws.id, board, a };
+  };
+
+  it('records who made each version; amends keep the original author', async () => {
+    const { ws, board, a } = await setup();
+    await store.updateArtifactSource(ws, board, a.id, 'two', { origin: { by: 'ai', note: 'Step 1: Draft' } });
+    await store.updateArtifactSource(ws, board, a.id, 'two, tweaked', { amend: true, origin: { by: 'you' } });
+    await store.updateArtifactSource(ws, board, a.id, 'three');
+    const v = await store.listVersions(ws, board, a.id);
+    expect(v.map((x) => [x.version, x.by, x.note])).toEqual([
+      [1, 'ai', undefined],
+      [2, 'ai', 'Step 1: Draft'],
+      [3, 'you', undefined],
+    ]);
+    expect(v[1].at > v[0].at).toBe(true);
+  });
+
+  it('falls back to file times for versions made before history was kept', async () => {
+    const { ws, board, a } = await setup();
+    await fs.rm(path.join(root, ws, 'boards', board, 'artifacts', a.id, 'history.json'));
+    const v = await store.listVersions(ws, board, a.id);
+    expect(v).toHaveLength(1);
+    expect(v[0].by).toBeUndefined();
+  });
+
+  it('restores an old version as a new one', async () => {
+    const { ws, board, a } = await setup();
+    await store.updateArtifactSource(ws, board, a.id, 'two');
+    const r = await store.restoreVersion(ws, board, a.id, 1);
+    expect(r.version).toBe(3);
+    expect((await store.readArtifactSource(ws, board, a.id)).source).toBe('one');
+    expect((await store.listVersions(ws, board, a.id))[2]).toMatchObject({ by: 'restore', note: 'Restored v1' });
+    await expect(store.restoreVersion(ws, board, a.id, 9)).rejects.toThrow(StoreError);
+    await expect(store.restoreVersion(ws, board, a.id, 0)).rejects.toThrow(StoreError);
+  });
+
+  it('forks a version into a new card beside the original, with its layout', async () => {
+    const ws = await store.create('Fork');
+    const board = ws.boards[0].id;
+    const d = await store.createArtifact(ws.id, board, {
+      kind: 'diagram',
+      title: 'Flow',
+      source: JSON.stringify({ nodes: [{ id: 'a', label: 'A' }] }),
+      frame,
+    });
+    await store.saveArtifactLayout(ws.id, board, d.id, { a: { x: 5, y: 6 } });
+    const f = await store.forkArtifact(ws.id, board, d.id, 1);
+    expect(f.id).not.toBe(d.id);
+    expect(f).toMatchObject({ title: 'Flow (v1)', version: 1, x: 350, y: 20, w: 300, h: 200 });
+    expect(await store.readArtifactLayout(ws.id, board, f.id)).toEqual({ a: { x: 5, y: 6 } });
+    expect((await store.listVersions(ws.id, board, f.id))[0].note).toBe('Forked from Flow v1');
+    expect((await store.getBoard(ws.id, board)).artifacts).toHaveLength(2);
   });
 });

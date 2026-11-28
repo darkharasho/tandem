@@ -318,6 +318,14 @@ function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardCha
     [onBoardChange],
   );
 
+  const onAdd = useCallback(
+    (a: Artifact) => {
+      onBoardChange((b) => (b.artifacts.some((x) => x.id === a.id) ? b : { ...b, artifacts: [...b.artifacts, a] }));
+      select(a.id, false);
+    },
+    [onBoardChange, select],
+  );
+
   const onFit = useCallback(
     (id: string, content: { w: number; h: number }, mode: FitMode) => {
       const a = cur.current.board.artifacts.find((x) => x.id === id);
@@ -359,6 +367,7 @@ function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardCha
           placing={placing}
           onError={onError}
           onUpdate={onUpdate}
+          onAdd={onAdd}
         />
       ))}
     </>

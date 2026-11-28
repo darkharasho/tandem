@@ -1,6 +1,10 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Code2, FileText, ListChecks, Maximize2, Network, RotateCw, Trash2, Workflow, Zap } from 'lucide-react';
-import type { Artifact, ArtifactKind, Frame, LocatedAnchor, Note, PickedAnchor } from '../../../shared/types';
+import { AlertTriangle, Check, Code2, Download, FileDiff, FileText, GitFork, History, ListChecks, Maximize2, Network, RotateCcw, RotateCw, Trash2, Workflow, X, Zap } from 'lucide-react';
+import type { Artifact, ArtifactKind, Frame, LocatedAnchor, Note, PickedAnchor, VersionInfo } from '../../../shared/types';
+import { snapshotBody } from '../../lib/snapshot';
+import { revealArtifact } from '../BoardView';
+import { DiffView, useDiffStats } from './DiffView';
+import { HistoryPanel } from './HistoryPanel';
 import { anchorLabel, locateInBody, pickInBody } from '../../lib/anchors';
 import { notes as noteStore, useNotes } from '../../lib/notesStore';
 import { useCanvasZoom } from '../BoardCanvas';
@@ -44,8 +48,23 @@ interface Props {
   /** Placing a note: the next click on the card pins one. */
   placing: boolean;
   onError(err: unknown): void;
-  /** A card's own edit came back from the store (plans). */
+  /** A card's own edit came back from the store (plans, restores). */
   onUpdate(a: Artifact): void;
+  /** A new card made from this one (fork). */
+  onAdd(a: Artifact): void;
+}
+
+/** Dispatch on window to open a card's history at a version, showing its changes since `base`. */
+export const HISTORY_EVENT = 'tandem:history';
+export const showChanges = (artifactId: string, version: number, base?: number) =>
+  window.dispatchEvent(new CustomEvent(HISTORY_EVENT, { detail: { artifactId, version, base } }));
+
+/** What the card is showing instead of its latest version as is. */
+interface View {
+  version: number;
+  /** Compare against this version (0 = empty; default the one before). */
+  base?: number;
+  diff: boolean;
 }
 
 const KIND_ICON: Record<ArtifactKind, ReactNode> = {
@@ -68,6 +87,7 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
     if (p.fitRequest) pendingFit.current = p.fitRequest.mode;
   }, [p.fitRequest?.token]); // eslint-disable-line react-hooks/exhaustive-deps
   const onContent = (s: { w: number; h: number }) => {
+    if (viewRef.current) return;
     contentSize.current = s;
     if (pendingFit.current && s.w > 0 && s.h > 0) {
       const mode = pendingFit.current;
@@ -75,7 +95,80 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
       p.onFit(a.id, s, mode);
     }
   };
-  const source = useSource(p.workspaceId, p.boardId, a);
+  // ── History ──
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [view, setView] = useState<View | null>(null);
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const [versions, setVersions] = useState<VersionInfo[] | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const viewed = Math.min(view?.version ?? a.version, a.version);
+  const old = viewed !== a.version;
+  const shown = old ? { ...a, version: viewed } : a;
+  const base = view ? (view.base ?? viewed - 1) : 0;
+  useEffect(() => {
+    if (!historyOpen) return;
+    let alive = true;
+    window.tandem.artifacts
+      .versions(p.workspaceId, p.boardId, a.id)
+      .then((v) => alive && setVersions(v))
+      .catch(p.onError);
+    return () => {
+      alive = false;
+    };
+  }, [historyOpen, a.version, a.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const on = (ev: Event) => {
+      const d = (ev as CustomEvent<{ artifactId: string; version: number; base?: number }>).detail;
+      if (d?.artifactId !== a.id) return;
+      setHistoryOpen(true);
+      setView({ version: d.version, base: d.base, diff: true });
+    };
+    window.addEventListener(HISTORY_EVENT, on);
+    return () => window.removeEventListener(HISTORY_EVENT, on);
+  }, [a.id]);
+  useEffect(() => {
+    if (!saved) return;
+    const t = setTimeout(() => setSaved(null), 3000);
+    return () => clearTimeout(t);
+  }, [saved]);
+  const closeHistory = () => {
+    setHistoryOpen(false);
+    setView(null);
+  };
+  const pickVersion = (v: number) =>
+    setView((cur) => (v === a.version && !cur?.diff ? null : { version: v, diff: cur?.diff ?? false }));
+  const after = useVersionSource(p.workspaceId, p.boardId, a.id, view?.diff ? viewed : null, a.updatedAt);
+  const before = useVersionSource(p.workspaceId, p.boardId, a.id, view?.diff && base > 0 ? base : null, a.updatedAt);
+  const beforeText = view?.diff && base === 0 ? '' : before;
+  const stats = useDiffStats(view?.diff ? beforeText : null, after);
+  const restore = () =>
+    window.tandem.artifacts
+      .restore(p.workspaceId, p.boardId, a.id, viewed)
+      .then((next) => {
+        p.onUpdate(next);
+        setView(null);
+      })
+      .catch(p.onError);
+  const fork = () =>
+    window.tandem.artifacts
+      .fork(p.workspaceId, p.boardId, a.id, viewed)
+      .then((next) => {
+        p.onAdd(next);
+        closeHistory();
+        requestAnimationFrame(() => requestAnimationFrame(() => revealArtifact(next.id)));
+      })
+      .catch(p.onError);
+  const exportHtml = () => {
+    const body = bodyRef.current;
+    const snapshot = a.kind === 'html' || !body ? undefined : snapshotBody(body);
+    window.tandem.artifacts
+      .exportHtml(p.workspaceId, p.boardId, a.id, viewed, snapshot)
+      .then((path) => path && setSaved(path))
+      .catch(p.onError);
+  };
+
+  const source = useSource(p.workspaceId, p.boardId, shown);
   const zoom = useCanvasZoom();
   const bodyRef = useRef<HTMLDivElement>(null);
 
@@ -121,15 +214,17 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
   }, [emitted]);
 
   // updatedAt changes when a version is amended, so the frame reloads even though the number didn't.
-  const rev = `${a.version}-${a.updatedAt}-${reload}`;
-  const src = a.kind === 'html' ? `${window.tandem.artifacts.url(p.workspaceId, p.boardId, a.id, a.version)}?r=${encodeURIComponent(rev)}` : '';
+  const rev = `${viewed}-${a.updatedAt}-${reload}`;
+  const src = a.kind === 'html' ? `${window.tandem.artifacts.url(p.workspaceId, p.boardId, a.id, viewed)}?r=${encodeURIComponent(rev)}` : '';
+  const placing = p.placing && !view;
+  const info = versions?.find((v) => v.version === viewed);
 
   return (
     // Outer box positions the card and holds the resize handles, which straddle
     // the edge; the inner box clips the content to the rounded corners.
     <div
       className="pointer-events-auto absolute"
-      style={{ left: frame.x, top: frame.y, width: frame.w, height: frame.h, zIndex: p.z }}
+      style={{ left: frame.x, top: frame.y, width: frame.w, height: frame.h, zIndex: historyOpen ? 100000 + p.z : p.z }}
       data-artifact-id={a.id}
       onPointerDownCapture={(e) => {
         // Select on any press inside the card (the iframe reports its own presses).
@@ -147,7 +242,7 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
         }`}
         style={{ height: HEADER_H }}
         onPointerDown={(e) => {
-          if (p.placing && e.button === 0) {
+          if (placing && e.button === 0) {
             // A note about the whole card.
             e.preventDefault();
             e.stopPropagation();
@@ -188,9 +283,27 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
             <AlertTriangle size={13} />
           </span>
         )}
-        {a.version > 1 && <span className="font-mono text-[10px] text-fg-3">v{a.version}</span>}
+        {saved && (
+          <span className="flex items-center gap-1 rounded bg-s3 px-1.5 py-0.5 text-[10px] text-ok" title={saved}>
+            <Check size={10} /> exported
+          </span>
+        )}
 
         <div className="flex items-center" onPointerDown={(e) => e.stopPropagation()}>
+          <button
+            className={`flex h-6 items-center gap-1 rounded px-1.5 font-mono text-[10px] hover:bg-s4 hover:text-fg ${
+              historyOpen ? 'bg-s4 text-accent' : 'text-fg-3'
+            }`}
+            onClick={() => (historyOpen ? closeHistory() : setHistoryOpen(true))}
+            title="History"
+            aria-label="History"
+          >
+            <History size={12} />
+            {a.version > 1 && <span>v{a.version}</span>}
+          </button>
+          <HeaderButton label={view?.diff ? 'Hide changes to export' : 'Export as HTML'} onClick={() => !view?.diff && exportHtml()}>
+            <Download size={12} />
+          </HeaderButton>
           {(a.kind === 'html' || a.kind === 'diagram' || a.kind === 'plan') && (
             <HeaderButton label="Fit to content" onClick={() => contentSize.current && p.onFit(a.id, contentSize.current, 'exact')}>
               <Maximize2 size={12} />
@@ -207,15 +320,29 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
         </div>
       </div>
 
+      {view && (
+        <VersionBar
+          version={viewed}
+          latest={a.version}
+          info={info}
+          base={base}
+          diff={view.diff}
+          stats={stats}
+          onToggleDiff={() => setView({ ...view, diff: !view.diff, base: view.diff ? undefined : view.base })}
+          onRestore={restore}
+          onFork={fork}
+          onClose={() => setView(null)}
+        />
+      )}
       <div
         ref={bodyRef}
-        className={`relative min-h-0 flex-1 ${p.placing && a.kind !== 'html' ? 'cursor-crosshair [&_*]:!cursor-crosshair' : ''}`}
+        className={`relative min-h-0 flex-1 ${placing && a.kind !== 'html' ? 'cursor-crosshair [&_*]:!cursor-crosshair' : ''}`}
         onPointerMoveCapture={(e) => {
-          if (p.placing && a.kind !== 'html') setHover(nativePick(e)?.box ?? null);
+          if (placing && a.kind !== 'html') setHover(nativePick(e)?.box ?? null);
         }}
         onPointerLeave={() => setHover(null)}
         onPointerDownCapture={(e) => {
-          if (!p.placing || a.kind === 'html' || e.button !== 0) return;
+          if (!placing || a.kind === 'html' || e.button !== 0) return;
           e.preventDefault();
           e.stopPropagation();
           const pick = nativePick(e);
@@ -223,9 +350,18 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
           if (pick) noteStore.startDraft({ artifactId: a.id, anchor: pick.anchor, point: pick.point });
         }}
         onClickCapture={(e) => {
-          if (p.placing) e.preventDefault();
+          if (placing) e.preventDefault();
         }}
       >
+        {view?.diff ? (
+          after === null || beforeText === null ? (
+            <div className="p-4 text-fg-3">Loading…</div>
+          ) : (
+            <DiffView before={beforeText} after={after} />
+          )
+        ) : (
+        // Old versions of editable cards are for looking at; restore one to work on it.
+        <div className="h-full" inert={old && a.kind !== 'html' && a.kind !== 'markdown' ? true : undefined}>
         {a.kind === 'html' ? (
           <HtmlArtifact
             key={rev}
@@ -237,7 +373,7 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
             onError={setError}
             onEmit={(data) => setEmitted((prev) => ({ n: (prev?.n ?? 0) + 1, data: JSON.stringify(data) }))}
             onCanvasWheel={p.onCanvasWheel}
-            picking={p.placing}
+            picking={placing}
             anchors={anchors}
             onLocated={setHtmlLocated}
             onPicked={onPicked}
@@ -251,7 +387,7 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
           <DiagramArtifact
             workspaceId={p.workspaceId}
             boardId={p.boardId}
-            artifact={a}
+            artifact={shown}
             source={source}
             onContentSize={onContent}
           />
@@ -259,7 +395,7 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
           <PlanArtifact
             workspaceId={p.workspaceId}
             boardId={p.boardId}
-            artifact={a}
+            artifact={shown}
             source={source}
             onContentSize={onContent}
             onUpdate={p.onUpdate}
@@ -268,9 +404,16 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
         ) : (
           <MermaidArtifact source={source} />
         )}
+        </div>
+        )}
       </div>
     </div>
 
+      {historyOpen && (
+        <HistoryPanel versions={versions} latest={a.version} viewing={viewed} height={frame.h} onPick={pickVersion} onClose={closeHistory} />
+      )}
+
+      {!view && (
       <div
         className="pointer-events-none absolute"
         style={{ left: 1, top: HEADER_H + 1, width: frame.w - 2, height: frame.h - CHROME_H, zIndex: 20 }}
@@ -286,6 +429,7 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
           onError={p.onError}
         />
       </div>
+      )}
 
       <ResizeHandle className="-right-[5px] top-2 h-[calc(100%-16px)] w-[10px] cursor-ew-resize" onPointerDown={(e) => p.onResizePointerDown(e, a.id, 'r')} />
       <ResizeHandle className="-bottom-[5px] left-2 h-[10px] w-[calc(100%-16px)] cursor-ns-resize" onPointerDown={(e) => p.onResizePointerDown(e, a.id, 'b')} />
@@ -361,6 +505,87 @@ function useSource(workspaceId: string, boardId: string, a: Artifact): string | 
     };
   }, [workspaceId, boardId, a.id, a.kind, a.version, a.updatedAt]);
   return source;
+}
+
+/** Any one version's source, for the diff view (null = not wanted, or still loading). */
+function useVersionSource(workspaceId: string, boardId: string, id: string, version: number | null, key: string): string | null {
+  const [state, setState] = useState<{ v: number; text: string } | null>(null);
+  useEffect(() => {
+    if (version === null) return;
+    let alive = true;
+    window.tandem.artifacts
+      .source(workspaceId, boardId, id, version)
+      .then((text) => alive && setState({ v: version, text }))
+      .catch((err: unknown) => alive && setState({ v: version, text: `Could not load v${version}: ${err instanceof Error ? err.message : String(err)}` }));
+    return () => {
+      alive = false;
+    };
+  }, [workspaceId, boardId, id, version, key]);
+  return version !== null && state?.v === version ? state.text : null;
+}
+
+/** Sits above the body while looking at history: which version, and what you can do with it. */
+function VersionBar(p: {
+  version: number;
+  latest: number;
+  info?: VersionInfo;
+  base: number;
+  diff: boolean;
+  stats: { added: number; removed: number } | null;
+  onToggleDiff(): void;
+  onRestore(): void;
+  onFork(): void;
+  onClose(): void;
+}) {
+  const old = p.version !== p.latest;
+  return (
+    <div
+      className={`flex h-8 shrink-0 items-center gap-1.5 border-b border-hairline px-2 text-[11.5px] ${old ? 'bg-[color-mix(in_srgb,var(--accent)_10%,var(--surface-2))]' : 'bg-s2'}`}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <span className="font-mono text-[11px] text-accent">v{p.version}</span>
+      <span className="text-fg-3">of {p.latest}</span>
+      {p.diff && (
+        <span className="ml-1 truncate text-fg-3">
+          {p.base === 0 ? 'vs empty' : `vs v${p.base}`}
+          {p.stats && (
+            <>
+              {' · '}
+              <span className="text-ok">+{p.stats.added}</span> <span className="text-danger">−{p.stats.removed}</span>
+            </>
+          )}
+        </span>
+      )}
+      {!p.diff && p.info?.note && <span className="ml-1 min-w-0 truncate text-fg-3">{p.info.note}</span>}
+      <span className="flex-1" />
+      <BarButton active={p.diff} onClick={p.onToggleDiff} label={p.diff ? 'Show the version' : 'Show what changed'}>
+        <FileDiff size={12} /> Changes
+      </BarButton>
+      {old && (
+        <BarButton onClick={p.onRestore} label="Make this the latest version again (as a new version)">
+          <RotateCcw size={12} /> Restore
+        </BarButton>
+      )}
+      <BarButton onClick={p.onFork} label="Copy this version into a new card">
+        <GitFork size={12} /> Fork
+      </BarButton>
+      <button className="flex h-6 w-6 items-center justify-center rounded text-fg-3 hover:bg-s4 hover:text-fg" onClick={p.onClose} title="Back to the latest" aria-label="Back to the latest">
+        <X size={12} />
+      </button>
+    </div>
+  );
+}
+
+function BarButton({ active, onClick, label, children }: { active?: boolean; onClick(): void; label: string; children: ReactNode }) {
+  return (
+    <button
+      className={`flex h-6 shrink-0 items-center gap-1 rounded px-1.5 ${active ? 'bg-accent-dim text-accent' : 'text-fg-2 hover:bg-s4 hover:text-fg'}`}
+      onClick={onClick}
+      title={label}
+    >
+      {children}
+    </button>
+  );
 }
 
 function HeaderButton({ label, onClick, danger, children }: { label: string; onClick: () => void; danger?: boolean; children: ReactNode }) {

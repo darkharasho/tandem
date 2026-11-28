@@ -73,6 +73,8 @@ export class AgentRunner {
     private store: WorkspaceStore,
     private emit: Emit,
     private queryFn: () => Promise<QueryFn> = async () => (await import('@anthropic-ai/claude-agent-sdk')).query as unknown as QueryFn,
+    /** Claude Code binary to run, when the SDK can't find a usable one itself (packaged builds). */
+    private executable?: string,
   ) {}
 
   isRunning(ws: string, board: string): boolean {
@@ -161,7 +163,7 @@ export class AgentRunner {
       note: (note) => this.emit({ ...base, type: 'note', note }),
       // Only from a conversation turn; a plan step can't start another plan.
       ...(run.plan ? {} : { startPlan: (id: string) => void (startPlan = id) }),
-    });
+    }, user.planStep ? `Step ${user.planStep.n}: ${user.text.replace(/^Step \d+ of \d+:\s*/, '')}` : undefined);
 
     const attempt = async (resume: string | undefined, prefix: string) => {
       const workspace = await this.store.get(ws);
@@ -189,6 +191,7 @@ export class AgentRunner {
         // Stable per workspace, so sessions can be resumed later.
         cwd: path.join(this.store.root, workspace.id),
         ...(resume ? { resume } : {}),
+        ...(this.executable ? { pathToClaudeCodeExecutable: this.executable } : {}),
       };
 
       const q = (await this.queryFn())({ prompt, options });
@@ -309,7 +312,9 @@ export class AgentRunner {
         this.emit({ ...base, type: 'removed', ids: [c.artifactId] });
       } else {
         const { source } = await this.store.readArtifactSource(ws, board, c.artifactId, c.from);
-        const a = await this.store.updateArtifactSource(ws, board, c.artifactId, source);
+        const a = await this.store.updateArtifactSource(ws, board, c.artifactId, source, {
+          origin: { by: 'restore', note: `Undid step: restored v${c.from}` },
+        });
         this.emit({ ...base, type: 'artifact', op: 'updated', artifact: a });
       }
     }

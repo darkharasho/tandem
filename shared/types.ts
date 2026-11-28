@@ -70,6 +70,24 @@ export interface Artifact extends Frame {
   plan?: PlanRun;
 }
 
+/** Who made a version. */
+export type VersionAuthor = 'you' | 'ai' | 'restore';
+
+/** Why a version exists, kept in artifacts/<id>/history.json. */
+export interface VersionOrigin {
+  by: VersionAuthor;
+  /** e.g. "Step 2: Add streaks", "Restored v3", "Forked from Tracker v2". */
+  note?: string;
+}
+
+/** One entry on an artifact's timeline. `by` is missing for versions made before history was kept. */
+export interface VersionInfo {
+  version: number;
+  at: string;
+  by?: VersionAuthor;
+  note?: string;
+}
+
 export interface NewArtifact {
   kind: ArtifactKind;
   title: string;
@@ -292,5 +310,17 @@ export interface TandemApi {
     saveLayout(workspaceId: string, boardId: string, artifactId: string, layout: DiagramLayout): Promise<void>;
     /** URL of the sandboxed document for an HTML artifact version. */
     url(workspaceId: string, boardId: string, artifactId: string, version: number): string;
+    /** The artifact's timeline, oldest first. */
+    versions(workspaceId: string, boardId: string, artifactId: string): Promise<VersionInfo[]>;
+    /** Makes an old version the latest again (as a new version; nothing is lost). */
+    restore(workspaceId: string, boardId: string, artifactId: string, version: number): Promise<Artifact>;
+    /** Copies a version into a new card beside the original. */
+    fork(workspaceId: string, boardId: string, artifactId: string, version: number): Promise<Artifact>;
+    /**
+     * Saves a version as a standalone .html file (asks where). HTML artifacts
+     * export their own source; native cards pass `snapshot`, their rendered body.
+     * Resolves to the saved path, or null if the user cancelled.
+     */
+    exportHtml(workspaceId: string, boardId: string, artifactId: string, version: number, snapshot?: string): Promise<string | null>;
   };
 }

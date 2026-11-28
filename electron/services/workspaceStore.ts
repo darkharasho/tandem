@@ -9,6 +9,7 @@
 //         artifacts/<artifactId>/
 //           v1.html, v2.html …    one file per source version
 //           layout.json           hand-placed diagram nodes (not versioned)
+//           history.json          who made each version and why
 //         conversation.json       the board's conversation + agent session id
 //     .trash/<id>-<timestamp>/    deleted workspaces/boards (never hard-deleted)
 //
@@ -33,6 +34,8 @@ import {
   type NoteAnchor,
   type NewNote,
   type NotePatch,
+  type VersionInfo,
+  type VersionOrigin,
 } from '../../shared/types';
 import { cleanLayout, type DiagramLayout } from '../../shared/diagram';
 import { cleanRun, newRun, parsePlan, serializePlan } from '../../shared/plan';
@@ -47,6 +50,12 @@ const MIN_SIZE = 80;
 const MAX_MESSAGES = 500;
 const MAX_SIZE = 8000;
 const MAX_COORD = 1e6;
+
+const checkVersion = (v: unknown): number => {
+  if (!Number.isInteger(v) || (v as number) < 1) throw new StoreError('invalid_input', `Not a version number: ${String(v)}`);
+  return v as number;
+};
+const cleanNote = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 160);
 
 export class StoreError extends Error {
   constructor(
@@ -391,7 +400,67 @@ export class WorkspaceStore {
     await writeJsonAtomic(this.boardFile(wsId, board.id), board);
   }
 
-  async createArtifact(wsId: string, boardId: string, input: NewArtifact): Promise<Artifact> {
+  private historyFile(wsId: string, boardId: string, artifactId: string) {
+    return path.join(this.artifactDir(wsId, boardId, artifactId), 'history.json');
+  }
+
+  private async readHistory(wsId: string, boardId: string, artifactId: string): Promise<VersionInfo[]> {
+    try {
+      const raw = JSON.parse(await fs.readFile(this.historyFile(wsId, boardId, artifactId), 'utf8'));
+      return Array.isArray(raw) ? raw.filter((e) => e && Number.isInteger(e.version) && typeof e.at === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** Notes who made a version. An amend keeps the version's original author and just moves its time. Call under the lock. */
+  private async recordVersion(wsId: string, boardId: string, artifactId: string, version: number, at: string, origin: VersionOrigin): Promise<void> {
+    const list = (await this.readHistory(wsId, boardId, artifactId)).filter((e) => e.version <= version);
+    const prev = list.find((e) => e.version === version);
+    const entry: VersionInfo = prev ? { ...prev, at } : { version, at, by: origin.by, ...(origin.note ? { note: cleanNote(origin.note) } : {}) };
+    const next = [...list.filter((e) => e.version !== version), entry].sort((a, b) => a.version - b.version);
+    await writeJsonAtomic(this.historyFile(wsId, boardId, artifactId), next);
+  }
+
+  /** The artifact's timeline, oldest first. Versions from before history.json existed fall back to the file's time. */
+  async listVersions(wsId: string, boardId: string, artifactId: string): Promise<VersionInfo[]> {
+    const { artifact } = await this.findArtifact(wsId, boardId, artifactId);
+    const known = new Map((await this.readHistory(wsId, boardId, artifactId)).map((e) => [e.version, e]));
+    const out: VersionInfo[] = [];
+    for (let v = 1; v <= artifact.version; v++) {
+      const e = known.get(v);
+      if (e) {
+        out.push({ version: v, at: e.at, ...(e.by ? { by: e.by } : {}), ...(e.note ? { note: e.note } : {}) });
+        continue;
+      }
+      const st = await fs.stat(this.sourceFile(wsId, boardId, artifact, v)).catch(() => null);
+      if (st) out.push({ version: v, at: st.mtime.toISOString() });
+    }
+    return out;
+  }
+
+  /** Makes an old version the latest again, as a new version. */
+  async restoreVersion(wsId: string, boardId: string, artifactId: string, version: number): Promise<Artifact> {
+    const { artifact, source } = await this.readArtifactSource(wsId, boardId, artifactId, checkVersion(version));
+    if (version === artifact.version) return artifact;
+    return this.updateArtifactSource(wsId, boardId, artifactId, source, { origin: { by: 'restore', note: `Restored v${version}` } });
+  }
+
+  /** Copies one version into a new card just right of the original (with its hand-placed layout). */
+  async forkArtifact(wsId: string, boardId: string, artifactId: string, version: number): Promise<Artifact> {
+    const { artifact, source } = await this.readArtifactSource(wsId, boardId, artifactId, checkVersion(version));
+    const title = `${artifact.title} (v${version})`.slice(0, MAX_NAME);
+    const frame = { x: artifact.x + artifact.w + 40, y: artifact.y, w: artifact.w, h: artifact.h };
+    const fork = await this.createArtifact(wsId, boardId, { kind: artifact.kind, title, source, frame }, {
+      by: 'you',
+      note: `Forked from ${artifact.title} v${version}`,
+    });
+    const layout = await this.readArtifactLayout(wsId, boardId, artifactId);
+    if (Object.keys(layout).length > 0) await this.saveArtifactLayout(wsId, boardId, fork.id, layout);
+    return fork;
+  }
+
+  async createArtifact(wsId: string, boardId: string, input: NewArtifact, origin: VersionOrigin = { by: 'you' }): Promise<Artifact> {
     const kind = checkKind(input?.kind);
     const title = cleanName(input.title);
     const source = normalise(kind, checkSource(input.source));
@@ -402,6 +471,7 @@ export class WorkspaceStore {
       const artifact: Artifact = { id: makeId(title), kind, title, version: 1, createdAt: at, updatedAt: at, ...frame };
       if (kind === 'plan') artifact.plan = newRun();
       await writeTextAtomic(this.sourceFile(wsId, boardId, artifact, 1), source);
+      await this.recordVersion(wsId, boardId, artifact.id, 1, at, origin);
       await this.writeBoard(wsId, { ...board, updatedAt: at, artifacts: [...board.artifacts, artifact] });
       return artifact;
     });
@@ -424,7 +494,13 @@ export class WorkspaceStore {
    * Writes a new version; older versions stay on disk. With `amend`, rewrites
    * the latest version in place instead (several edits that make up one change).
    */
-  async updateArtifactSource(wsId: string, boardId: string, artifactId: string, source: string, opts: { amend?: boolean } = {}): Promise<Artifact> {
+  async updateArtifactSource(
+    wsId: string,
+    boardId: string,
+    artifactId: string,
+    source: string,
+    opts: { amend?: boolean; origin?: VersionOrigin } = {},
+  ): Promise<Artifact> {
     checkSource(source);
     return this.withLock(wsId, async () => {
       const { board, artifact } = await this.findArtifact(wsId, boardId, artifactId);
@@ -432,6 +508,7 @@ export class WorkspaceStore {
       const at = this.stamp();
       const next = { ...artifact, version: opts.amend ? artifact.version : artifact.version + 1, updatedAt: at };
       await writeTextAtomic(this.sourceFile(wsId, boardId, next, next.version), text);
+      await this.recordVersion(wsId, boardId, artifactId, next.version, at, opts.origin ?? { by: 'you' });
       await this.writeBoard(wsId, { ...board, updatedAt: at, artifacts: board.artifacts.map((a) => (a.id === artifactId ? next : a)) });
       return next;
     });

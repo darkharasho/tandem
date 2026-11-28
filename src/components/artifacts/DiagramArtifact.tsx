@@ -344,7 +344,7 @@ export function DiagramArtifact({ workspaceId, boardId, artifact, source, onCont
         })}
       </svg>
 
-      <div className="absolute right-2 top-2 flex items-center gap-1 opacity-0 transition-opacity group-hover/diagram:opacity-100">
+      <div data-export-skip className="absolute right-2 top-2 flex items-center gap-1 opacity-0 transition-opacity group-hover/diagram:opacity-100">
         {parsed.warnings.length > 0 && (
           <span
             className="flex h-6 items-center gap-1 rounded-md border border-subtle bg-s2/90 px-1.5 text-[11px] text-[var(--yellow,#d4a017)]"

@@ -3,6 +3,7 @@ import { Check, CircleDashed, GripVertical, Loader2, Pause, Play, Plus, RotateCc
 import type { Artifact, PlanDoc, PlanStep, StepRun } from '../../../shared/types';
 import { parsePlan, progress, stepRun } from '../../../shared/plan';
 import { revealArtifact } from '../BoardView';
+import { showChanges } from './ArtifactCard';
 
 const api = window.tandem;
 
@@ -127,6 +128,7 @@ export function PlanArtifact({ workspaceId, boardId, artifact: a, source, onCont
           </div>
         ) : (
           <button
+            data-export-skip
             className="mx-3 mb-2 flex items-center gap-1.5 self-start rounded-md px-2 py-1 text-[12px] text-fg-3 hover:bg-s3 hover:text-fg-2"
             onClick={() => setEditing('new')}
           >
@@ -135,7 +137,7 @@ export function PlanArtifact({ workspaceId, boardId, artifact: a, source, onCont
         )}
         </div>
 
-        <div ref={footer} className="sticky bottom-0 mt-auto flex items-center gap-2 border-t border-hairline bg-s1/95 px-3 py-2 backdrop-blur">
+        <div ref={footer} data-export-skip className="sticky bottom-0 mt-auto flex items-center gap-2 border-t border-hairline bg-s1/95 px-3 py-2 backdrop-blur">
           <span className="min-w-0 flex-1 truncate text-[11.5px] text-fg-3" aria-live="polite">
             {running
               ? run?.pausing
@@ -316,6 +318,7 @@ function StepRow(p: RowProps) {
     >
       <span
         {...p.grip}
+        data-export-skip
         className="mt-0.5 -ml-0.5 flex h-5 w-3.5 shrink-0 cursor-grab items-center justify-center text-fg-3 opacity-0 group-hover:opacity-100 active:cursor-grabbing"
         title="Drag to reorder"
       >
@@ -334,13 +337,17 @@ function StepRow(p: RowProps) {
               <button
                 key={c.artifactId}
                 className="rounded border border-subtle px-1.5 py-px text-[11px] text-fg-2 hover:border-strong hover:text-fg"
-                onClick={() => revealArtifact(c.artifactId)}
-                title="Show on the board"
+                onClick={() => {
+                  revealArtifact(c.artifactId);
+                  if (c.from > 0) showChanges(c.artifactId, c.to, c.from);
+                }}
+                title={c.from === 0 ? 'Show on the board' : 'Show what this step changed'}
               >
                 {c.title} <span className="font-mono text-[10px] text-fg-3">{c.from === 0 ? 'new' : `v${c.from}→v${c.to}`}</span>
               </button>
             ))}
             <button
+              data-export-skip
               className="flex items-center gap-1 rounded px-1.5 py-px text-[11px] text-fg-3 hover:bg-s3 hover:text-fg disabled:pointer-events-none disabled:opacity-40"
               onClick={p.onUndo}
               disabled={p.undoDisabled}
@@ -352,7 +359,7 @@ function StepRow(p: RowProps) {
         )}
       </div>
       {!p.locked && (
-        <div className="flex shrink-0 items-start gap-0.5 opacity-0 group-hover:opacity-100">
+        <div data-export-skip className="flex shrink-0 items-start gap-0.5 opacity-0 group-hover:opacity-100">
           {(st.status === 'todo' || skipped) && (
             <RowButton label={skipped ? 'Include this step' : 'Skip this step'} onClick={() => p.onSkip(!skipped)}>
               {skipped ? <RotateCcw size={11} /> : <Ban size={11} />}

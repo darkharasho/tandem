@@ -1,0 +1,135 @@
+name: Release
+
+# Push a v* tag (matching package.json's version) to build, sign and publish.
+# See docs/RELEASING.md.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # electron-builder names the release after package.json's version, so a tag that
+      # doesn't match would upload into a different release than the tag.
+      - name: Check the tag matches package.json
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          version="$(jq -r .version package.json)"
+          if [ "$tag" != "v$version" ]; then
+            echo "::error::Tag $tag doesn't match package.json version $version (expected v$version)."
+            exit 1
+          fi
+      - name: Check RELEASE_NOTES.md has this version
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          grep -q "^## ${tag}\b" RELEASE_NOTES.md || { echo "::error::Add a '## ${tag}' section to RELEASE_NOTES.md."; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  # One draft for every build to upload into, so parallel builds don't each make their own.
+  draft:
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --draft --title "Tandem $tag" --notes ""
+
+  build:
+    needs: [draft]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # Installs this platform's Claude Code binary (an optional dependency of the agent SDK).
+      - run: npm ci
+      - run: npm run build
+
+      - name: Build and publish (Linux)
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --linux AppImage --publish always
+
+      # Windows is signed with Azure Artifact Signing. Fail before the slow build if
+      # the credentials are missing.
+      - name: Check the Windows signing secrets are set
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_PUBLISHER_NAME: ${{ secrets.AZURE_PUBLISHER_NAME }}
+        run: |
+          for v in AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_PUBLISHER_NAME; do
+            [ -n "${!v}" ] || { echo "::error::Secret $v is not set (see docs/RELEASING.md)."; exit 1; }
+          done
+      # The signing options are passed here rather than kept in package.json: the
+      # certificate's publisher name comes from a secret so it isn't in the repo.
+      - name: Build, sign and publish (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_PUBLISHER_NAME: ${{ secrets.AZURE_PUBLISHER_NAME }}
+        run: |
+          npx electron-builder --win nsis --publish always \
+            -c.win.azureSignOptions.publisherName="$AZURE_PUBLISHER_NAME" \
+            -c.win.azureSignOptions.endpoint=https://eus.codesigning.azure.net/ \
+            -c.win.azureSignOptions.codeSigningAccountName=darkharasho-signing \
+            -c.win.azureSignOptions.certificateProfileName=public-trust
+      # Only the status is printed: the signer's name must not end up in the log.
+      # The release stays a draft if this fails, since publish needs every build.
+      - name: Verify the Windows installer is signed
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem release -Filter *-setup.exe
+          if (-not $files) { Write-Error "No installer found in release/"; exit 1 }
+          foreach ($f in $files) {
+            $status = (Get-AuthenticodeSignature $f.FullName).Status
+            Write-Host "$($f.Name): $status"
+            if ($status -ne 'Valid') { Write-Error "$($f.Name) is not validly signed"; exit 1 }
+          }
+
+  publish:
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set the release notes and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          # The section under "## <tag>", up to the next "## ".
+          awk -v t="## $tag" 'index($0, t) == 1 {on=1; next} /^## / {on=0} on' RELEASE_NOTES.md > "$RUNNER_TEMP/notes.md"
+          gh release edit "$tag" --notes-file "$RUNNER_TEMP/notes.md" --draft=false

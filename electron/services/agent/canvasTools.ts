@@ -98,7 +98,13 @@ export class CanvasTools {
     private workspaceId: string,
     private boardId: string,
     private events: CanvasEvents,
+    /** Shown on the versions this turn makes (e.g. the plan step). */
+    private versionNote?: string,
   ) {}
+
+  private get origin() {
+    return { by: 'ai' as const, ...(this.versionNote ? { note: this.versionNote } : {}) };
+  }
 
   private async artifacts(): Promise<Artifact[]> {
     return (await this.store.getBoard(this.workspaceId, this.boardId)).artifacts;
@@ -139,7 +145,7 @@ export class CanvasTools {
       title: input.title,
       source: input.source,
       frame,
-    });
+    }, this.origin);
     this.revised.add(a.id);
     this.events.artifact('created', a);
     this.events.activity({ kind: 'created', artifactId: a.id, title: a.title });
@@ -152,7 +158,7 @@ export class CanvasTools {
     // One user request → at most one new version per artifact, however many edits it takes.
     // (Artifacts created this turn are amended too: their v1 is still being written.)
     const amend = this.revised.has(input.id);
-    let a = await this.store.updateArtifactSource(this.workspaceId, this.boardId, input.id, input.source, { amend });
+    let a = await this.store.updateArtifactSource(this.workspaceId, this.boardId, input.id, input.source, { amend, origin: this.origin });
     this.revised.add(a.id);
     if (input.title && input.title !== a.title) a = await this.store.renameArtifact(this.workspaceId, this.boardId, a.id, input.title);
     this.events.artifact('updated', a);

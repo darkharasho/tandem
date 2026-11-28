@@ -1,14 +1,17 @@
-import { app, BrowserWindow, ipcMain, protocol, screen, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, protocol, screen, session, shell } from 'electron';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StoreError, WorkspaceStore } from './services/workspaceStore';
 import { AgentRunner, BusyError } from './services/agent/runner';
+import { claudeExecutable } from './services/agent/claudeBinary';
 import { MIN_H, MIN_W, defaultBounds, isVisibleOn, loadWindowState, saveWindowState } from './services/windowState';
 import {
   ARTIFACT_CSP,
   ARTIFACT_SCHEME,
   buildArtifactDocument,
   errorDocument,
+  exportDocument,
   parseArtifactUrl,
 } from './services/artifactDocument';
 import type { Frame, NewArtifact, Viewport, NewNote, NotePatch, PlanDoc } from '../shared/types';
@@ -27,9 +30,14 @@ const CHROME_FG = '#c9d0da';
 
 let mainWindow: BrowserWindow | null = null;
 
-const agent = new AgentRunner(store, (e) => {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('agent:event', e);
-});
+const agent = new AgentRunner(
+  store,
+  (e) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('agent:event', e);
+  },
+  undefined,
+  app.isPackaged ? claudeExecutable() : undefined,
+);
 
 // Must happen before `ready`. `standard` gives artifact documents a normal URL
 // model; they still get an opaque origin because the iframe is sandboxed.
@@ -176,6 +184,24 @@ function registerIpc() {
   handle('artifacts:setFrames', (ws: string, board: string, frames: Record<string, Frame>) =>
     store.setArtifactFrames(ws, board, frames),
   );
+  handle('artifacts:versions', (ws: string, board: string, id: string) => store.listVersions(ws, board, id));
+  handle('artifacts:restore', (ws: string, board: string, id: string, v: number) => store.restoreVersion(ws, board, id, v));
+  handle('artifacts:fork', (ws: string, board: string, id: string, v: number) => store.forkArtifact(ws, board, id, v));
+  handle('artifacts:exportHtml', async (ws: string, board: string, id: string, v: number, snapshot?: string) => {
+    const { artifact, source } = await store.readArtifactSource(ws, board, id, v);
+    if (artifact.kind !== 'html' && typeof snapshot !== 'string') throw new StoreError('invalid_input', 'Nothing to export');
+    const name = artifact.title.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() || 'artifact';
+    const opts = { title: 'Export as HTML', defaultPath: path.join(app.getPath('downloads'), `${name}.html`), filters: [{ name: 'HTML', extensions: ['html'] }] };
+    // Dev/testing: TANDEM_EXPORT_DIR skips the dialog.
+    const res = process.env.TANDEM_EXPORT_DIR
+      ? { canceled: false, filePath: path.join(process.env.TANDEM_EXPORT_DIR, `${name}.html`) }
+      : mainWindow
+        ? await dialog.showSaveDialog(mainWindow, opts)
+        : await dialog.showSaveDialog(opts);
+    if (res.canceled || !res.filePath) return null;
+    await fs.writeFile(res.filePath, exportDocument(artifact.kind, artifact.title, source, snapshot?.slice(0, 20 * 1024 * 1024)), 'utf8');
+    return res.filePath;
+  });
   handle('artifacts:remove', (ws: string, board: string, ids: string[]) => store.removeArtifacts(ws, board, ids));
   handle('agent:conversation', (ws: string, board: string) => store.readConversation(ws, board));
   handle('agent:send', (ws: string, board: string, text: string, noteIds?: string[]) => agent.send(ws, board, text, noteIds));

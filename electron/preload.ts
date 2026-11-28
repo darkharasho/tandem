@@ -60,6 +60,10 @@ const api: TandemApi = {
     remove: (ws, board, ids) => call('artifacts:remove', ws, board, ids),
     layout: (ws, board, id) => call('artifacts:layout', ws, board, id),
     saveLayout: (ws, board, id, layout) => call('artifacts:saveLayout', ws, board, id, layout),
+    versions: (ws, board, id) => call('artifacts:versions', ws, board, id),
+    restore: (ws, board, id, v) => call('artifacts:restore', ws, board, id, v),
+    fork: (ws, board, id, v) => call('artifacts:fork', ws, board, id, v),
+    exportHtml: (ws, board, id, v, snapshot) => call('artifacts:exportHtml', ws, board, id, v, snapshot),
     url: (workspaceId, boardId, artifactId, version) => artifactUrl({ workspaceId, boardId, artifactId, version }),
   },
 };

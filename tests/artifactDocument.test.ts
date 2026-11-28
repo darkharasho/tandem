@@ -4,6 +4,7 @@ import {
   artifactUrl,
   buildArtifactDocument,
   errorDocument,
+  exportDocument,
   parseArtifactUrl,
 } from '../electron/services/artifactDocument';
 
@@ -93,5 +94,23 @@ describe('bridge script', () => {
     const scripts = [...doc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
     expect(scripts.length).toBeGreaterThan(0);
     for (const s of scripts) expect(() => new Function(s)).not.toThrow();
+  });
+});
+
+describe('exportDocument', () => {
+  it('exports a full HTML document as is, without the bridge', () => {
+    const src = '<!doctype html><html><head></head><body>hi</body></html>';
+    expect(exportDocument('html', 'T', src)).toBe(src);
+  });
+  it('wraps a fragment with a title and the default look', () => {
+    const out = exportDocument('html', 'A <b>', '<p>x</p>');
+    expect(out).toContain('<title>A &lt;b&gt;</title>');
+    expect(out).toContain('<body><p>x</p></body>');
+    expect(out).not.toContain('tandem.emit');
+  });
+  it('puts a native card snapshot in a page', () => {
+    const out = exportDocument('markdown', 'Doc', '# Doc', '<div style="color:red">Doc</div>');
+    expect(out).toContain('<div class="tandem-export"><div style="color:red">Doc</div></div>');
+    expect(out).not.toContain('# Doc');
   });
 });
