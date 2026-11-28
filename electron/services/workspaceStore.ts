@@ -47,7 +47,7 @@ import {
   type VersionInfo,
   type VersionOrigin,
 } from '../../shared/types';
-import { arrowPoints, boxOf, isFramed, resolveEnd } from '../../shared/items';
+import { ITEM_MIN, STICKY_MIN, arrowPoints, boxOf, isFramed, resolveEnd } from '../../shared/items';
 import { cleanLayout, type DiagramLayout } from '../../shared/diagram';
 import { cleanRun, newRun, parsePlan, serializePlan } from '../../shared/plan';
 import type { PlanDoc, PlanRun } from '../../shared/types';
@@ -103,14 +103,14 @@ export function makeId(name: string): string {
   return slug ? `${slug}-${suffix}` : suffix;
 }
 
-function cleanFrame(f: Frame): Frame {
+function cleanFrame(f: Frame, min: { w: number; h: number } = { w: MIN_SIZE, h: MIN_SIZE }): Frame {
   const nums = [f?.x, f?.y, f?.w, f?.h];
   if (!nums.every((n) => typeof n === 'number' && Number.isFinite(n))) {
     throw new StoreError('invalid_input', 'Invalid artifact frame');
   }
-  const clampSize = (n: number) => Math.round(Math.min(MAX_SIZE, Math.max(MIN_SIZE, n)));
+  const clampSize = (n: number, lo: number) => Math.round(Math.min(MAX_SIZE, Math.max(lo, n)));
   const clampCoord = (n: number) => Math.round(Math.min(MAX_COORD, Math.max(-MAX_COORD, n)));
-  return { x: clampCoord(f.x), y: clampCoord(f.y), w: clampSize(f.w), h: clampSize(f.h) };
+  return { x: clampCoord(f.x), y: clampCoord(f.y), w: clampSize(f.w, min.w), h: clampSize(f.h, min.h) };
 }
 
 function checkSource(source: string): string {
@@ -153,7 +153,8 @@ function cleanShapeType(v: unknown): ShapeType {
 
 /** Shape-checks an arrow end; `exists` (when given) must accept attached ids. */
 function cleanEnd(e: ArrowEnd, exists?: (id: string) => boolean): ArrowEnd {
-  if (e && typeof e === 'object' && 'id' in e) {
+  if (!e || typeof e !== 'object') throw new StoreError('invalid_input', 'Invalid arrow end');
+  if ('id' in e) {
     const id = assertId(e.id);
     if (exists && !exists(id)) throw new StoreError('invalid_input', `Arrow end points at ${id}, which is not on this board`);
     return { id };
@@ -171,9 +172,9 @@ type ItemBody = BoardItem extends infer T ? (T extends BoardItem ? Omit<T, 'id' 
 function cleanItemInput(input: NewItem, exists: (id: string) => boolean): ItemBody {
   switch (input?.type) {
     case 'sticky':
-      return { type: 'sticky', text: cleanItemText(input.text), color: cleanItemColor(input.color), ...cleanFrame(input.frame) };
+      return { type: 'sticky', text: cleanItemText(input.text), color: cleanItemColor(input.color), ...cleanFrame(input.frame, STICKY_MIN) };
     case 'shape':
-      return { type: 'shape', shape: cleanShapeType(input.shape), text: cleanItemText(input.text), color: cleanItemColor(input.color), ...cleanFrame(input.frame) };
+      return { type: 'shape', shape: cleanShapeType(input.shape), text: cleanItemText(input.text), color: cleanItemColor(input.color), ...cleanFrame(input.frame, ITEM_MIN) };
     case 'arrow': {
       const out: Omit<ArrowItem, 'id' | 'createdAt' | 'updatedAt' | 'by'> = { type: 'arrow', from: cleanEnd(input.from, exists), to: cleanEnd(input.to, exists) };
       const text = cleanItemText(input.text);
@@ -757,6 +758,7 @@ export class WorkspaceStore {
       const exists = (id: string) => boxOf(id, board.artifacts, board.items) !== undefined;
       const next = new Map<string, BoardItem>();
       for (const [id, patch] of entries) {
+        if (!patch || typeof patch !== 'object') throw new StoreError('invalid_input', `Invalid patch for ${id}`);
         const cur = board.items.find((i) => i.id === id);
         if (!cur) throw new StoreError('not_found', `Item ${id} not found`);
         const out = { ...cur, updatedAt: at } as BoardItem;
@@ -776,7 +778,7 @@ export class WorkspaceStore {
             if (out.type !== 'shape') throw new StoreError('invalid_input', 'Only shapes have a shape type');
             out.shape = cleanShapeType(patch.shape);
           }
-          if (patch.frame !== undefined) Object.assign(out, cleanFrame(patch.frame));
+          if (patch.frame !== undefined) Object.assign(out, cleanFrame(patch.frame, out.type === 'sticky' ? STICKY_MIN : ITEM_MIN));
         }
         if (patch.done !== undefined) {
           out.done = !!patch.done;

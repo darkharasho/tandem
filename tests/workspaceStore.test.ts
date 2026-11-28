@@ -396,9 +396,26 @@ describe('board items', () => {
 
   it('creates a sticky with defaults and a cleaned frame', async () => {
     const s = await store.createItem(ws, board, { type: 'sticky', frame: { x: 1.4, y: 2, w: 10, h: 10 } });
-    expect(s).toMatchObject({ type: 'sticky', color: 'yellow', text: '', by: 'you', x: 1, y: 2, w: 80, h: 80 });
+    expect(s).toMatchObject({ type: 'sticky', color: 'yellow', text: '', by: 'you', x: 1, y: 2, w: 120, h: 80 });
     expect(s.id).toMatch(/^item-[0-9a-f]{6}$/);
     expect((await store.getBoard(ws, board)).items).toEqual([s]);
+  });
+
+  it('clamps item frames to per-type minimums', async () => {
+    const f = (w: number, h: number) => ({ x: 0, y: 0, w, h });
+    expect(await store.createItem(ws, board, { type: 'shape', shape: 'rect', frame: f(60, 40) })).toMatchObject({ w: 60, h: 40 });
+    const small = await store.createItem(ws, board, { type: 'shape', shape: 'rect', frame: f(50, 30) });
+    expect(small).toMatchObject({ w: 60, h: 40 });
+    expect(await store.createItem(ws, board, { type: 'sticky', frame: f(100, 60) })).toMatchObject({ w: 120, h: 80 });
+    const [up] = await store.updateItems(ws, board, { [small.id]: { frame: f(10, 10) } });
+    expect(up).toMatchObject({ w: 60, h: 40 });
+  });
+
+  it('rejects malformed arrow ends and null patches as invalid_input', async () => {
+    await expect(store.createItem(ws, board, { type: 'arrow', from: null as never, to: { x: 1, y: 1 } })).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(store.createItem(ws, board, { type: 'arrow', from: 5 as never, to: { x: 1, y: 1 } })).rejects.toMatchObject({ code: 'invalid_input' });
+    const s = await store.createItem(ws, board, { type: 'sticky', frame });
+    await expect(store.updateItems(ws, board, { [s.id]: null as never })).rejects.toMatchObject({ code: 'invalid_input' });
   });
 
   it('rejects bad input', async () => {

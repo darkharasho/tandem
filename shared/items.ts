@@ -3,6 +3,10 @@
 
 import type { ArrowEnd, BoardItem, Frame, ItemChange, ShapeItem, StickyItem } from './types';
 
+/** Smallest sticky, and smallest shape. */
+export const STICKY_MIN = { w: 120, h: 80 } as const;
+export const ITEM_MIN = { w: 60, h: 40 } as const;
+
 interface Pt {
   x: number;
   y: number;
