@@ -1,7 +1,8 @@
 // What the agent can do to a board. Plain logic over the WorkspaceStore so it
 // can be tested without the SDK; agentTools.ts wraps it as an MCP server.
 
-import { ARTIFACT_EXT, type ActivityItem, type Artifact, type ArtifactKind, type Frame, type Note } from '../../../shared/types';
+import { ARTIFACT_EXT, type ActivityItem, type ArrowEnd, type Artifact, type ArtifactKind, type BoardItem, type Frame, type ItemColor, type ItemPatch, type Note, type ShapeType } from '../../../shared/types';
+import { boxOf, describeItem, isFramed } from '../../../shared/items';
 import { parseDiagram } from '../../../shared/diagram';
 import { parsePlan, serializePlan, stepRun } from '../../../shared/plan';
 import { CDN_ALLOWLIST } from '../artifactDocument';
@@ -15,6 +16,8 @@ export interface CanvasEvents {
   artifact(op: 'created' | 'updated', artifact: Artifact): void;
   removed(ids: string[]): void;
   note(note: Note): void;
+  /** Items added or changed, and ids of items removed. */
+  items(items: BoardItem[], removed?: string[]): void;
   /** The model asked for a plan to run once this reply ends. */
   startPlan?(planId: string): void;
 }
@@ -41,6 +44,26 @@ const DEFAULT_SIZE: Record<ArtifactKind, { w: number; h: number }> = {
   plan: { w: 460, h: 420 },
 };
 const GAP = 64;
+const ITEM_GAP = 24;
+const STICKY_SIZE = { w: 200, h: 200 };
+const SHAPE_SIZE = { w: 160, h: 100 };
+
+const overlaps = (a: Frame, b: Frame) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+/** Right of `target` with a gap, stepping down until it overlaps nothing. */
+export function placeNear(target: Frame, size: { w: number; h: number }, existing: Frame[]): Frame {
+  const f: Frame = { x: target.x + target.w + ITEM_GAP, y: target.y, ...size };
+  while (existing.some((e) => overlaps(f, e))) f.y += size.h + ITEM_GAP;
+  return f;
+}
+
+const clip = (t: string) => (t.length > 30 ? `${t.slice(0, 30)}…` : t).replace(/\s+/g, ' ');
+/** The chip title for an item. */
+function itemTitle(i: BoardItem): string {
+  if (i.type === 'arrow') return 'Arrow';
+  return `${i.type === 'sticky' ? 'Sticky' : 'Shape'} "${clip(i.text)}"`;
+}
+
 const ORIGIN = { x: 80, y: 80 };
 
 /** New cards go in a row to the right of everything already on the board. */
@@ -255,5 +278,117 @@ export class CanvasTools {
     this.events.removed(ids);
     for (const a of doomed) this.events.activity({ kind: 'deleted', artifactId: a.id, title: a.title });
     return `Deleted ${doomed.map((a) => `"${a.title}"`).join(', ')} (moved to the workspace trash).`;
+  }
+
+  // ── Stickies, shapes and arrows ──
+
+  private async snapshot() {
+    const b = await this.store.getBoard(this.workspaceId, this.boardId);
+    return { artifacts: b.artifacts, items: b.items };
+  }
+
+  private unknown(id: string): ToolError {
+    return new ToolError(`No item or artifact "${id}". Call list_items (or list_artifacts) to see the ids.`);
+  }
+
+  private async findItem(id: string): Promise<BoardItem> {
+    const i = (await this.snapshot()).items.find((x) => x.id === id);
+    if (!i) throw this.unknown(id);
+    return i;
+  }
+
+  async listItems(): Promise<string> {
+    const { artifacts, items } = await this.snapshot();
+    if (items.length === 0) return 'There are no stickies, shapes or arrows on this board.';
+    const titles = new Map(artifacts.map((a) => [a.id, `artifact "${a.title}"`]));
+    const label = (id: string) => titles.get(id) ?? (items.some((i) => i.id === id) ? id : undefined);
+    return items.map((i) => `- ${describeItem(i, { label })}`).join('\n');
+  }
+
+  private async placeItem(size: { w: number; h: number }, a: { near?: string; x?: number; y?: number; w?: number; h?: number }): Promise<Frame> {
+    const { artifacts, items } = await this.snapshot();
+    const sz = { w: a.w ?? size.w, h: a.h ?? size.h };
+    if (a.x !== undefined && a.y !== undefined) return { x: a.x, y: a.y, ...sz };
+    const existing: Frame[] = [...artifacts, ...items.filter(isFramed)].map((f) => ({ x: f.x, y: f.y, w: f.w, h: f.h }));
+    if (a.near) {
+      const target = boxOf(a.near, artifacts, items);
+      if (!target) throw this.unknown(a.near);
+      return placeNear(target, sz, existing);
+    }
+    return placeNext(existing, sz);
+  }
+
+  private announce(item: BoardItem, text: string): string {
+    this.events.items([item]);
+    this.events.activity({ kind: 'created', itemId: item.id, title: itemTitle(item) });
+    return text;
+  }
+
+  async addSticky(a: { text: string; color?: ItemColor; near?: string; x?: number; y?: number }): Promise<string> {
+    const frame = await this.placeItem(STICKY_SIZE, a);
+    const item = await this.store.createItem(this.workspaceId, this.boardId, { type: 'sticky', text: a.text, ...(a.color ? { color: a.color } : {}), frame }, 'ai');
+    return this.announce(item, `Created sticky ${item.id} at ${frame.x},${frame.y}`);
+  }
+
+  async addShape(a: { shape: ShapeType; text?: string; color?: ItemColor; near?: string; x?: number; y?: number; w?: number; h?: number }): Promise<string> {
+    const frame = await this.placeItem(SHAPE_SIZE, a);
+    const item = await this.store.createItem(
+      this.workspaceId,
+      this.boardId,
+      { type: 'shape', shape: a.shape, ...(a.text ? { text: a.text } : {}), ...(a.color ? { color: a.color } : {}), frame },
+      'ai',
+    );
+    return this.announce(item, `Created ${a.shape} shape ${item.id} at ${frame.x},${frame.y}`);
+  }
+
+  async addArrow(a: { from: string | { x: number; y: number }; to: string | { x: number; y: number }; text?: string }): Promise<string> {
+    const { artifacts, items } = await this.snapshot();
+    const end = (e: string | { x: number; y: number }): ArrowEnd => {
+      if (typeof e !== 'string') return { x: e.x, y: e.y };
+      if (!boxOf(e, artifacts, items)) throw this.unknown(e);
+      return { id: e };
+    };
+    const from = end(a.from);
+    const to = end(a.to);
+    const item = await this.store.createItem(this.workspaceId, this.boardId, { type: 'arrow', from, to, ...(a.text ? { text: a.text } : {}) }, 'ai');
+    return this.announce(item, `Created arrow ${item.id}`);
+  }
+
+  async updateItem(a: { id: string; text?: string; color?: ItemColor; x?: number; y?: number; w?: number; h?: number }): Promise<string> {
+    const cur = await this.findItem(a.id);
+    const patch: ItemPatch = {};
+    if (a.text !== undefined) patch.text = a.text;
+    if (cur.type === 'arrow') {
+      if (a.color !== undefined || a.x !== undefined || a.y !== undefined || a.w !== undefined || a.h !== undefined) {
+        throw new ToolError('Arrows only have text; to re-route one, delete it and add another.');
+      }
+    } else {
+      if (a.color !== undefined) patch.color = a.color;
+      if (a.x !== undefined || a.y !== undefined || a.w !== undefined || a.h !== undefined) {
+        patch.frame = { x: a.x ?? cur.x, y: a.y ?? cur.y, w: a.w ?? cur.w, h: a.h ?? cur.h };
+      }
+    }
+    const [item] = await this.store.updateItems(this.workspaceId, this.boardId, { [a.id]: patch });
+    this.events.items([item]);
+    this.events.activity({ kind: 'updated', itemId: item.id, title: itemTitle(item) });
+    return `Updated ${describeItem(item, { label: () => undefined })}`;
+  }
+
+  async markItemDone(id: string, resolution: string): Promise<string> {
+    await this.findItem(id);
+    if (!resolution.trim()) throw new ToolError('resolution is empty; say in a few words what you did');
+    const [item] = await this.store.updateItems(this.workspaceId, this.boardId, { [id]: { done: true, resolution } });
+    this.events.items([item]);
+    this.events.activity({ kind: 'done', itemId: item.id, title: itemTitle(item) });
+    return `Marked ${id} done.`;
+  }
+
+  async deleteItems(ids: string[]): Promise<string> {
+    const { items } = await this.snapshot();
+    const doomed = ids.map((id) => items.find((i) => i.id === id) ?? (() => { throw this.unknown(id); })());
+    const { removed, updated } = await this.store.removeItems(this.workspaceId, this.boardId, ids);
+    this.events.items(updated, removed);
+    for (const i of doomed) this.events.activity({ kind: 'deleted', itemId: i.id, title: itemTitle(i) });
+    return `Deleted ${doomed.map((i) => i.id).join(', ')}.`;
   }
 }

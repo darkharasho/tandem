@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ArrowUp, ChevronDown, Eraser, FilePen, FilePlus2, ListChecks, MessageSquare, PanelRightClose, Send, Square, Tag, Trash2 } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, Eraser, FilePen, FilePlus2, ListChecks, MessageSquare, PanelRightClose, Send, Square, Tag, Trash2 } from 'lucide-react';
 import type { ActivityItem, ConversationMessage, Note } from '../../shared/types';
 import { noteNumber, useNotes } from '../lib/notesStore';
-import { revealArtifact, revealNote } from './BoardView';
+import { revealArtifact, revealItem, revealNote } from './BoardView';
 
 const api = window.tandem;
 
@@ -283,14 +283,15 @@ const ACTIVITY_ICON = {
   updated: <FilePen size={11} />,
   renamed: <Tag size={11} />,
   deleted: <Trash2 size={11} />,
+  done: <Check size={11} />,
 };
-const ACTIVITY_VERB = { created: 'Created', updated: 'Updated', renamed: 'Renamed', deleted: 'Deleted' };
+const ACTIVITY_VERB = { created: 'Created', updated: 'Updated', renamed: 'Renamed', deleted: 'Deleted', done: 'Finished' };
 
 function Activity({ items }: { items: ActivityItem[] }) {
   // Collapse repeats (several edits to one artifact) into a single chip.
   const seen = new Map<string, ActivityItem>();
   for (const i of items) {
-    const k = `${i.kind}:${i.artifactId}`;
+    const k = `${i.kind}:${i.artifactId ?? i.itemId}`;
     seen.delete(k);
     seen.set(k, i);
   }
@@ -298,13 +299,17 @@ function Activity({ items }: { items: ActivityItem[] }) {
     <div className="flex flex-wrap gap-1.5">
       {[...seen.values()].map((i) => (
         <button
-          key={`${i.kind}:${i.artifactId}`}
+          key={`${i.kind}:${i.artifactId ?? i.itemId}`}
           className={`flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[11.5px] ${
             i.kind === 'deleted'
               ? 'cursor-default border-subtle text-fg-3'
               : 'border-accent/30 bg-accent-dim text-fg-2 hover:border-accent/60 hover:text-fg'
           }`}
-          onClick={() => i.kind !== 'deleted' && revealArtifact(i.artifactId)}
+          onClick={() => {
+            if (i.kind === 'deleted') return;
+            if (i.itemId) revealItem(i.itemId);
+            else if (i.artifactId) revealArtifact(i.artifactId);
+          }}
           title={i.kind === 'deleted' ? undefined : 'Show on the board'}
         >
           <span className={i.kind === 'deleted' ? '' : 'text-accent'}>{ACTIVITY_ICON[i.kind]}</span>

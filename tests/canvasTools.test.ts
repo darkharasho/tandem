@@ -24,6 +24,7 @@ beforeEach(async () => {
     artifact: (op, a) => events.push(`${op}:${a.id}`),
     removed: (ids) => events.push(`removed:${ids.join(',')}`),
     note: (n) => events.push(`note:${n.id}:${n.status}`),
+    items: (items, removed) => events.push(`items:${items.map((i) => i.id).join(',')}${removed ? `;removed:${removed.join(',')}` : ''}`),
   });
 });
 afterEach(() => fs.rm(root, { recursive: true, force: true }));
@@ -81,7 +82,7 @@ describe('CanvasTools', () => {
 
   it('updates as a new version, optionally renaming', async () => {
     const id = idOf(await tools.create({ kind: 'html', title: 'W', source: '<p>1</p>' }));
-    const nextTurn = new CanvasTools(store, ws, board, { activity: () => {}, artifact: () => {}, removed: () => {}, note: () => {} });
+    const nextTurn = new CanvasTools(store, ws, board, { activity: () => {}, artifact: () => {}, removed: () => {}, note: () => {}, items: () => {} });
     const out = await nextTurn.update({ id, source: '<p>2</p>', title: 'Widget' });
     expect(out).toContain('v2');
     expect(out).toContain('"Widget"');
@@ -92,7 +93,7 @@ describe('CanvasTools', () => {
     const id = idOf(await tools.create({ kind: 'html', title: 'W', source: '<p>a</p>' }));
     await tools.edit({ id, old_string: 'a', new_string: 'b' });
     expect((await store.getBoard(ws, board)).artifacts[0].version).toBe(1); // still writing v1 this turn
-    const nextTurn = new CanvasTools(store, ws, board, { activity: () => {}, artifact: () => {}, removed: () => {}, note: () => {} });
+    const nextTurn = new CanvasTools(store, ws, board, { activity: () => {}, artifact: () => {}, removed: () => {}, note: () => {}, items: () => {} });
     await nextTurn.edit({ id, old_string: 'b', new_string: 'c' });
     await nextTurn.edit({ id, old_string: 'c', new_string: 'd' });
     await nextTurn.update({ id, source: '<p>e</p>' });
@@ -166,6 +167,7 @@ describe('plan tools', () => {
       artifact: (op, a) => events.push(`${op}:${a.id}:${a.plan?.state}`),
       removed: () => {},
       note: () => {},
+      items: () => {},
       startPlan: (id) => started.push(id),
     });
     const res = await t.proposePlan({ title: 'Plan: thing', goal: 'Do it', steps: [{ title: 'One' }, { title: 'Two', detail: 'more' }] });
@@ -186,5 +188,77 @@ describe('plan tools', () => {
 
   it('rejects malformed plan sources', async () => {
     await expect(tools.create({ kind: 'plan', title: 'P', source: '{"steps": []}' })).rejects.toThrow(/Invalid plan/);
+  });
+});
+
+describe('item tools', () => {
+  const card = async () => {
+    const id = idOf(await tools.create({ kind: 'markdown', title: 'Card', source: 'c' }));
+    return (await store.getBoard(ws, board)).artifacts.find((a) => a.id === id)!;
+  };
+  const items = async () => (await store.getBoard(ws, board)).items;
+  const itemId = (text: string) => text.match(/(item-[\w-]+)/)![1];
+
+  it('adds a sticky right of its target and announces it', async () => {
+    const c = await card();
+    events.length = 0;
+    const out = await tools.addSticky({ text: 'Q?', near: c.id });
+    const [s] = await items();
+    expect(s).toMatchObject({ type: 'sticky', by: 'ai', text: 'Q?', x: c.x + c.w + 24, y: c.y, w: 200, h: 200 });
+    expect(out).toContain(s.id);
+    expect(events).toEqual([`items:${s.id}`, 'created:Sticky "Q?"']);
+  });
+
+  it('stacks a second sticky below the first', async () => {
+    const c = await card();
+    await tools.addSticky({ text: 'one', near: c.id });
+    await tools.addSticky({ text: 'two', near: c.id });
+    const [a, b] = (await items()) as { x: number; y: number; h: number }[];
+    expect(b.x).toBe(a.x);
+    expect(b.y).toBe(a.y + a.h + 24);
+  });
+
+  it('adds a shape with default size', async () => {
+    await tools.addShape({ shape: 'diamond', text: 'ok?' });
+    expect((await items())[0]).toMatchObject({ type: 'shape', shape: 'diamond', w: 160, h: 100, by: 'ai' });
+    expect(events).toContain('created:Shape "ok?"');
+  });
+
+  it('adds arrows, validating ids', async () => {
+    const c = await card();
+    const s = itemId(await tools.addSticky({ text: 'a', near: c.id }));
+    await tools.addArrow({ from: s, to: { x: 10, y: 20 } });
+    expect((await items()).find((i) => i.type === 'arrow')).toMatchObject({ from: { id: s }, to: { x: 10, y: 20 } });
+    await expect(tools.addArrow({ from: 'nope', to: c.id })).rejects.toThrow(/list_items/);
+  });
+
+  it('rejects unknown ids', async () => {
+    await expect(tools.updateItem({ id: 'nope', text: 'x' })).rejects.toBeInstanceOf(ToolError);
+    await expect(tools.markItemDone('nope', 'x')).rejects.toBeInstanceOf(ToolError);
+    await expect(tools.addSticky({ text: 'x', near: 'nope' })).rejects.toThrow(/list_items/);
+  });
+
+  it('updates an item, moving only the given coordinates', async () => {
+    const s = itemId(await tools.addSticky({ text: 'a', x: 10, y: 20 }));
+    await tools.updateItem({ id: s, text: 'b', x: 50 });
+    expect((await items())[0]).toMatchObject({ text: 'b', x: 50, y: 20, w: 200 });
+  });
+
+  it('marks done with a resolution and lists it', async () => {
+    const s = itemId(await tools.addSticky({ text: 'big', x: 0, y: 0 }));
+    events.length = 0;
+    await tools.markItemDone(s, 'Made totals bigger');
+    expect((await items())[0]).toMatchObject({ done: true, resolution: 'Made totals bigger' });
+    expect(events).toContain('done:Sticky "big"');
+    expect(await tools.listItems()).toContain('[done: Made totals bigger]');
+  });
+
+  it('deletes items and reports removal', async () => {
+    const s = itemId(await tools.addSticky({ text: 'x', x: 0, y: 0 }));
+    events.length = 0;
+    await tools.deleteItems([s]);
+    expect(await items()).toEqual([]);
+    expect(events).toContain(`items:;removed:${s}`);
+    expect(events).toContain('deleted:Sticky "x"');
   });
 });

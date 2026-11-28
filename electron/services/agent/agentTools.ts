@@ -1,9 +1,10 @@
 import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import { ITEM_COLORS, SHAPE_TYPES } from '../../../shared/types';
 import { CanvasTools, ToolError } from './canvasTools';
 
 export const CANVAS_SERVER = 'canvas';
-const NAMES = ['list_artifacts', 'read_artifact', 'create_artifact', 'update_artifact', 'edit_artifact', 'rename_artifact', 'delete_artifact', 'list_notes', 'resolve_note', 'propose_plan', 'update_plan_step', 'start_plan'] as const;
+const NAMES = ['list_artifacts', 'read_artifact', 'create_artifact', 'update_artifact', 'edit_artifact', 'rename_artifact', 'delete_artifact', 'list_notes', 'resolve_note', 'propose_plan', 'update_plan_step', 'start_plan', 'list_items', 'add_sticky', 'add_shape', 'add_arrow', 'update_item', 'mark_item_done', 'delete_items'] as const;
 /** Fully-qualified tool names, for allowedTools. */
 export const CANVAS_TOOL_NAMES = NAMES.map((n) => `mcp__${CANVAS_SERVER}__${n}`);
 
@@ -21,6 +22,9 @@ async function run(fn: () => Promise<string>): Promise<Result> {
   }
 }
 
+const COLOR = z.enum(ITEM_COLORS as [string, ...string[]]) as unknown as z.ZodType<(typeof ITEM_COLORS)[number]>;
+const SHAPE = z.enum(SHAPE_TYPES as [string, ...string[]]) as unknown as z.ZodType<(typeof SHAPE_TYPES)[number]>;
+const END = z.union([z.string(), z.object({ x: z.number(), y: z.number() })]);
 const KIND = z.enum(['html', 'diagram', 'markdown', 'mermaid', 'plan']);
 
 /** The board's tools, exposed to the agent as an in-process MCP server. */
@@ -112,6 +116,51 @@ export function buildCanvasServer(t: CanvasTools): McpSdkServerConfigWithInstanc
         'Start running a plan once this reply ends. Only when the user has told you to go ahead with it.',
         { id: z.string() },
         (a) => run(() => t.startPlan(a.id)),
+      ),
+      tool('list_items', 'List the stickies, shapes and arrows on the board (including done ones) with ids, colours, authors and positions.', {}, () =>
+        run(() => t.listItems()),
+      ),
+      tool(
+        'add_sticky',
+        'Put a sticky note on the board. Give near (an artifact or item id) to place it beside that, or x and y; otherwise it goes after everything else.',
+        { text: z.string(), color: COLOR.optional(), near: z.string().optional(), x: z.number().optional(), y: z.number().optional() },
+        (a) => run(() => t.addSticky(a)),
+      ),
+      tool(
+        'add_shape',
+        'Put a shape (rect, ellipse or diamond) on the board, e.g. for a flow sketch. Placement works like add_sticky; the default size is 160×100.',
+        {
+          shape: SHAPE,
+          text: z.string().optional(),
+          color: COLOR.optional(),
+          near: z.string().optional(),
+          x: z.number().optional(),
+          y: z.number().optional(),
+          w: z.number().optional(),
+          h: z.number().optional(),
+        },
+        (a) => run(() => t.addShape(a)),
+      ),
+      tool(
+        'add_arrow',
+        'Draw an arrow. Each end is the id of an artifact, sticky or shape (it stays attached when that moves) or a free {x, y} point.',
+        { from: END, to: END, text: z.string().optional().describe('A short label') },
+        (a) => run(() => t.addArrow(a)),
+      ),
+      tool(
+        'update_item',
+        "Change a sticky, shape or arrow's text, or a sticky or shape's colour, position or size.",
+        { id: z.string(), text: z.string().optional(), color: COLOR.optional(), x: z.number().optional(), y: z.number().optional(), w: z.number().optional(), h: z.number().optional() },
+        (a) => run(() => t.updateItem(a)),
+      ),
+      tool(
+        'mark_item_done',
+        "Mark a sticky or shape handled once you've acted on it. The resolution is shown on it; keep it to a short phrase.",
+        { id: z.string(), resolution: z.string().describe('A few words, e.g. "Made the totals bigger"') },
+        (a) => run(() => t.markItemDone(a.id, a.resolution)),
+      ),
+      tool('delete_items', 'Delete stickies, shapes or arrows. Only your own items, or when the user asks.', { ids: z.array(z.string()).min(1) }, (a) =>
+        run(() => t.deleteItems(a.ids)),
       ),
     ],
   });

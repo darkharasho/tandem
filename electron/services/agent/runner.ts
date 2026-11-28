@@ -161,6 +161,7 @@ export class AgentRunner {
       artifact: (op, artifact) => this.emit({ ...base, type: 'artifact', op, artifact }),
       removed: (ids) => this.emit({ ...base, type: 'removed', ids }),
       note: (note) => this.emit({ ...base, type: 'note', note }),
+      items: (items, removed) => this.emit({ ...base, type: 'items', items, ...(removed ? { removed } : {}) }),
       // Only from a conversation turn; a plan step can't start another plan.
       ...(run.plan ? {} : { startPlan: (id: string) => void (startPlan = id) }),
     }, user.planStep ? `Step ${user.planStep.n}: ${user.text.replace(/^Step \d+ of \d+:\s*/, '')}` : undefined);

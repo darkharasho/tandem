@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ArrowEnd, Artifact, Board, BoardItem, Frame, ItemPatch, Viewport } from '../../shared/types';
-import { boxOf, freeEnds, isFramed, ITEM_MIN, mergeItemReply, STICKY_MIN } from '../../shared/items';
+import { arrowPoints, boxOf, freeEnds, isFramed, ITEM_MIN, mergeItemReply, resolveEnd, STICKY_MIN } from '../../shared/items';
 import { wheelZoomFactor } from '../lib/viewport';
 import { fitFrame, growFrame, moveFrames, placeNew, pressSelection, raiseOrder, resizeFrame, zIndexOf, type Edge } from '../lib/frames';
 import type { Sample } from '../lib/samples';
@@ -60,6 +60,10 @@ const allIds = (b: Board) => [...b.artifacts.map((a) => a.id), ...b.items.map((i
 export const REVEAL_EVENT = 'tandem:reveal';
 export const revealArtifact = (artifactId: string) =>
   window.dispatchEvent(new CustomEvent(REVEAL_EVENT, { detail: { artifactId } }));
+export const REVEAL_ITEM_EVENT = 'tandem:reveal-item';
+/** Selects a sticky, shape or arrow and brings it into view. */
+export const revealItem = (itemId: string) =>
+  window.dispatchEvent(new CustomEvent(REVEAL_ITEM_EVENT, { detail: { itemId } }));
 /** Brings a note's card into view and opens the note. */
 export const revealNote = (noteId: string) => {
   const n = notes.get().notes.find((x) => x.id === noteId);
@@ -146,8 +150,27 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
       setSelection([a.id]);
       controls.current?.reveal(a);
     };
+    const onRevealItem = (ev: Event) => {
+      const id = (ev as CustomEvent<{ itemId: string }>).detail?.itemId;
+      const b = boardRef.current;
+      const item = b.items.find((x) => x.id === id);
+      if (!item) return;
+      let frame: Frame | undefined;
+      if (isFramed(item)) frame = item;
+      else {
+        const lookup = (eid: string) => boxOf(eid, b.artifacts, b.items);
+        const { a, b: p } = arrowPoints(resolveEnd(item.from, lookup), resolveEnd(item.to, lookup));
+        frame = { x: Math.min(a.x, p.x), y: Math.min(a.y, p.y), w: Math.abs(a.x - p.x), h: Math.abs(a.y - p.y) };
+      }
+      setSelection([item.id]);
+      controls.current?.reveal(frame);
+    };
     window.addEventListener(REVEAL_EVENT, onReveal);
-    return () => window.removeEventListener(REVEAL_EVENT, onReveal);
+    window.addEventListener(REVEAL_ITEM_EVENT, onRevealItem);
+    return () => {
+      window.removeEventListener(REVEAL_EVENT, onReveal);
+      window.removeEventListener(REVEAL_ITEM_EVENT, onRevealItem);
+    };
   }, []);
 
   const saveViewport = (vp: Viewport) => {

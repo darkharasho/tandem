@@ -266,8 +266,10 @@ export interface PlanRun {
 
 /** Something the agent did to the board during a turn, shown as a chip in the rail. */
 export interface ActivityItem {
-  kind: 'created' | 'updated' | 'renamed' | 'deleted';
-  artifactId: string;
+  kind: 'created' | 'updated' | 'renamed' | 'deleted' | 'done';
+  /** Exactly one of artifactId / itemId is set. */
+  artifactId?: string;
+  itemId?: string;
   title: string;
 }
 
