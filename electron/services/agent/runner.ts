@@ -9,9 +9,9 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import type { AgentEvent, ConversationMessage } from '../../../shared/types';
 import type { WorkspaceStore } from '../workspaceStore';
-import { CanvasTools } from './canvasTools';
+import { CanvasTools, describeNote } from './canvasTools';
 import { buildCanvasServer, CANVAS_SERVER, CANVAS_TOOL_NAMES } from './agentTools';
-import { SYSTEM_PROMPT, boardNote } from './prompt';
+import { SYSTEM_PROMPT, boardNote, notesBlock } from './prompt';
 
 export const MODEL = 'claude-opus-5-5';
 const EFFORT = 'high';
@@ -86,15 +86,22 @@ export class AgentRunner {
   }
 
   /** Records the user's message and starts the turn in the background. */
-  async send(ws: string, board: string, text: string): Promise<void> {
+  async send(ws: string, board: string, text: string, noteIds: string[] = []): Promise<void> {
     const k = key(ws, board);
     if (this.runs.has(k)) throw new BusyError('Tandem is still answering on this board.');
-    const clean = text.trim();
+    const ids = [...new Set(Array.isArray(noteIds) ? noteIds.filter((x) => typeof x === 'string') : [])];
+    const clean = text.trim() || (ids.length ? `Please address ${ids.length === 1 ? 'this note' : 'these notes'}.` : '');
     if (!clean) return;
     const run: Run = { abort: new AbortController(), stopped: false };
     this.runs.set(k, run);
     try {
-      const user: ConversationMessage = { id: crypto.randomUUID(), role: 'user', text: clean, at: now() };
+      const user: ConversationMessage = {
+        id: crypto.randomUUID(),
+        role: 'user',
+        text: clean,
+        at: now(),
+        ...(ids.length ? { noteIds: ids } : {}),
+      };
       const conv = await this.store.updateConversation(ws, board, (c) => ({ ...c, messages: [...c.messages, user] }));
       const assistantId = crypto.randomUUID();
       this.emit({ workspaceId: ws, boardId: board, type: 'start', user, assistantId });
@@ -129,12 +136,17 @@ export class AgentRunner {
       },
       artifact: (op, artifact) => this.emit({ ...base, type: 'artifact', op, artifact }),
       removed: (ids) => this.emit({ ...base, type: 'removed', ids }),
+      note: (note) => this.emit({ ...base, type: 'note', note }),
     });
 
     const attempt = async (resume: string | undefined, prefix: string) => {
       const workspace = await this.store.get(ws);
       const b = await this.store.getBoard(ws, board);
-      const prompt = `${prefix}${boardNote(b.name, b.artifacts)}\n\n${user.text}`;
+      const byId = new Map(b.artifacts.map((a) => [a.id, a]));
+      const sent = new Set(user.noteIds ?? []);
+      const notes = notesBlock(b.notes.filter((n) => sent.has(n.id)).map((n) => describeNote(n, byId.get(n.artifactId))));
+      const open = b.notes.filter((n) => n.status === 'open' && !sent.has(n.id)).length;
+      const prompt = `${prefix}${boardNote(b.name, b.artifacts, open)}\n\n${notes}${user.text}`;
       const options: Record<string, unknown> = {
         systemPrompt: SYSTEM_PROMPT,
         model: MODEL,

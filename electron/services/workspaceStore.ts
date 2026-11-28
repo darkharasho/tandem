@@ -29,6 +29,10 @@ import {
   type Viewport,
   type Workspace,
   type WorkspaceSummary,
+  type Note,
+  type NoteAnchor,
+  type NewNote,
+  type NotePatch,
 } from '../../shared/types';
 import { cleanLayout, type DiagramLayout } from '../../shared/diagram';
 
@@ -93,6 +97,45 @@ function checkSource(source: string): string {
     throw new StoreError('invalid_input', `Artifact source is larger than ${MAX_SOURCE_BYTES / 1024 / 1024} MB`);
   }
   return source;
+}
+
+const MAX_NOTE = 4000;
+const MAX_NOTES = 500;
+
+function clip(v: unknown, max: number): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const t = v.trim();
+  return t ? t.slice(0, max) : undefined;
+}
+
+export function cleanAnchor(a: NoteAnchor | undefined): NoteAnchor {
+  const out: NoteAnchor = {};
+  if (!a || typeof a !== 'object') return out;
+  const nodeId = clip(a.nodeId, 200);
+  const selector = clip(a.selector, 600);
+  const textQuote = clip(a.textQuote, 300);
+  const label = clip(a.label, 120);
+  if (nodeId) out.nodeId = nodeId;
+  if (selector) out.selector = selector;
+  if (textQuote) out.textQuote = textQuote;
+  if (label) out.label = label;
+  const at = a.at;
+  if (at && [at.x, at.y].every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    const f = (n: number) => Math.round(Math.min(1, Math.max(0, n)) * 1000) / 1000;
+    out.at = { x: f(at.x), y: f(at.y) };
+  }
+  const r = a.rect;
+  if (r && [r.x, r.y, r.w, r.h].every((n) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) < MAX_COORD)) {
+    out.rect = { x: Math.round(r.x), y: Math.round(r.y), w: Math.max(0, Math.round(r.w)), h: Math.max(0, Math.round(r.h)) };
+  }
+  return out;
+}
+
+function cleanBody(body: unknown): string {
+  const b = typeof body === 'string' ? body.trim() : '';
+  if (!b) throw new StoreError('invalid_input', 'Note must not be empty');
+  if (b.length > MAX_NOTE) throw new StoreError('invalid_input', `Note is longer than ${MAX_NOTE} characters`);
+  return b;
 }
 
 function checkKind(kind: ArtifactKind): ArtifactKind {
@@ -269,7 +312,7 @@ export class WorkspaceStore {
   async getBoard(wsId: string, boardId: string): Promise<Board> {
     const board = await readJson<Board>(this.boardFile(wsId, boardId), `Board ${boardId}`);
     if (board.id !== boardId) throw new StoreError('corrupt', `Board ${boardId} has an unexpected shape`);
-    return board;
+    return Array.isArray(board.notes) ? board : { ...board, notes: [] };
   }
 
   async renameBoard(wsId: string, boardId: string, name: string): Promise<Board> {
@@ -403,6 +446,62 @@ export class WorkspaceStore {
     });
   }
 
+  // ── Notes ────────────────────────────────────────────────────────────────
+
+  async createNote(wsId: string, boardId: string, input: NewNote): Promise<Note> {
+    const body = cleanBody(input?.body);
+    const anchor = cleanAnchor(input?.anchor);
+    return this.withLock(wsId, async () => {
+      const { board, artifact } = await this.findArtifact(wsId, boardId, input.artifactId);
+      const notes = board.notes ?? [];
+      if (notes.length >= MAX_NOTES) throw new StoreError('invalid_input', 'This board has too many notes; delete some first');
+      const at = this.stamp();
+      const note: Note = {
+        id: makeId('note'),
+        artifactId: artifact.id,
+        anchor,
+        body,
+        status: 'open',
+        version: artifact.version,
+        createdAt: at,
+        updatedAt: at,
+      };
+      await this.writeBoard(wsId, { ...board, notes: [...notes, note] });
+      return note;
+    });
+  }
+
+  async updateNote(wsId: string, boardId: string, noteId: string, patch: NotePatch): Promise<Note> {
+    assertId(noteId);
+    const body = patch?.body !== undefined ? cleanBody(patch.body) : undefined;
+    if (patch?.status !== undefined && patch.status !== 'open' && patch.status !== 'addressed') {
+      throw new StoreError('invalid_input', `Unknown note status: ${String(patch.status)}`);
+    }
+    return this.withLock(wsId, async () => {
+      const board = await this.getBoard(wsId, boardId);
+      const notes = board.notes ?? [];
+      const current = notes.find((n) => n.id === noteId);
+      if (!current) throw new StoreError('not_found', `Note ${noteId} not found`);
+      const next: Note = { ...current, updatedAt: this.stamp() };
+      if (body !== undefined) next.body = body;
+      if (patch.status) next.status = patch.status;
+      // Reopening clears the AI's account; a new resolution replaces the old one.
+      if (patch.status === 'open') delete next.resolution;
+      const resolution = clip(patch.resolution, 400);
+      if (resolution && next.status === 'addressed') next.resolution = resolution;
+      await this.writeBoard(wsId, { ...board, notes: notes.map((n) => (n.id === noteId ? next : n)) });
+      return next;
+    });
+  }
+
+  async removeNote(wsId: string, boardId: string, noteId: string): Promise<void> {
+    assertId(noteId);
+    return this.withLock(wsId, async () => {
+      const board = await this.getBoard(wsId, boardId);
+      await this.writeBoard(wsId, { ...board, notes: (board.notes ?? []).filter((n) => n.id !== noteId) });
+    });
+  }
+
   // ── Conversation ─────────────────────────────────────────────────────────
 
   private conversationFile(wsId: string, boardId: string) {
@@ -465,7 +564,12 @@ export class WorkspaceStore {
           if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
         }
       }
-      await this.writeBoard(wsId, { ...board, updatedAt: this.stamp(), artifacts: board.artifacts.filter((a) => !ids.has(a.id)) });
+      await this.writeBoard(wsId, {
+        ...board,
+        updatedAt: this.stamp(),
+        artifacts: board.artifacts.filter((a) => !ids.has(a.id)),
+        notes: (board.notes ?? []).filter((n) => !ids.has(n.artifactId)),
+      });
     });
   }
 }

@@ -11,7 +11,7 @@ import {
   errorDocument,
   parseArtifactUrl,
 } from './services/artifactDocument';
-import type { Frame, NewArtifact, Viewport } from '../shared/types';
+import type { Frame, NewArtifact, Viewport, NewNote, NotePatch } from '../shared/types';
 import type { DiagramLayout } from '../shared/diagram';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -178,7 +178,10 @@ function registerIpc() {
   );
   handle('artifacts:remove', (ws: string, board: string, ids: string[]) => store.removeArtifacts(ws, board, ids));
   handle('agent:conversation', (ws: string, board: string) => store.readConversation(ws, board));
-  handle('agent:send', (ws: string, board: string, text: string) => agent.send(ws, board, text));
+  handle('agent:send', (ws: string, board: string, text: string, noteIds?: string[]) => agent.send(ws, board, text, noteIds));
+  handle('notes:create', (ws: string, board: string, input: NewNote) => store.createNote(ws, board, input));
+  handle('notes:update', (ws: string, board: string, id: string, patch: NotePatch) => store.updateNote(ws, board, id, patch));
+  handle('notes:remove', (ws: string, board: string, id: string) => store.removeNote(ws, board, id));
   handle('agent:stop', (ws: string, board: string) => agent.stop(ws, board));
   handle('agent:running', (ws: string, board: string) => agent.isRunning(ws, board));
   handle('agent:reset', (ws: string, board: string) => agent.reset(ws, board));

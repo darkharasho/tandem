@@ -67,6 +67,7 @@ export function parseArtifactUrl(raw: string): ArtifactRef | null {
 // whatever the artifact does, so every hook is defensive.
 const BRIDGE = String.raw`(() => {
   const post = (type, data) => { try { parent.postMessage(Object.assign({ __tandem: 1, type }, data), '*'); } catch {} };
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
   window.tandem = Object.freeze({ emit: (data) => post('emit', { data: JSON.parse(JSON.stringify(data ?? null)) }) });
 
   addEventListener('error', (e) => post('error', { message: String(e.message || 'Script error'), line: e.lineno || 0 }));
@@ -126,15 +127,23 @@ const BRIDGE = String.raw`(() => {
   };
   const click = (e) => {
     e.preventDefault(); e.stopPropagation();
+    target = document.elementFromPoint(e.clientX, e.clientY) || target;
+    if (!target || target === document.documentElement) target = document.body;
     if (!target) return;
     const r = target.getBoundingClientRect();
+    const frac = (v, len) => len > 0 ? Math.min(1, Math.max(0, v / len)) : 0;
     post('picked', { anchor: {
       selector: cssPath(target),
-      textQuote: (target.innerText || target.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 200),
+      textQuote: norm(target.innerText || target.textContent).slice(0, 200),
       rect: { x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height },
+      at: { x: frac(e.clientX - r.left, r.width), y: frac(e.clientY - r.top, r.height) },
+      point: { x: e.clientX, y: e.clientY },
+      tag: target.tagName.toLowerCase(),
     } });
     setPick(false);
   };
+  // Swallow the press too, so buttons and inputs don't react to a pick.
+  const swallow = (e) => { e.preventDefault(); e.stopPropagation(); };
   const key = (e) => { if (e.key === 'Escape') { setPick(false); post('pick-cancel', {}); } };
   const setPick = (on) => {
     if (on === picking) return;
@@ -145,17 +154,72 @@ const BRIDGE = String.raw`(() => {
       Object.assign(hl.style, { position: 'fixed', pointerEvents: 'none', zIndex: 2147483647, outline: '2px solid #d4a017', background: 'rgba(212,160,23,.12)', borderRadius: '3px', transition: 'all .06s' });
       document.documentElement.appendChild(hl);
       addEventListener('mousemove', move, true); addEventListener('click', click, true); addEventListener('keydown', key, true);
+      addEventListener('pointerdown', swallow, true); addEventListener('mousedown', swallow, true);
       document.documentElement.style.cursor = 'crosshair';
     } else {
       hl && hl.remove(); hl = null; target = null;
       removeEventListener('mousemove', move, true); removeEventListener('click', click, true); removeEventListener('keydown', key, true);
+      removeEventListener('pointerdown', swallow, true); removeEventListener('mousedown', swallow, true);
       document.documentElement.style.cursor = '';
     }
   };
+  // Anchored notes: find each note's element again (it may have moved, or the
+  // artifact may have been rewritten) and report its box. Clues in order:
+  // selector whose text still matches → the quoted text anywhere → the selector
+  // anyway → the original rect.
+  let anchors = [], lastLocated = '', locateTimer = 0;
+  const textOf = (el) => norm(el.textContent);
+  const findText = (q) => {
+    if (!q || !document.body) return null;
+    let best = null, bestLen = Infinity;
+    for (const el of document.body.querySelectorAll('*')) {
+      if (el.hasAttribute('data-tandem-highlight') || el.tagName === 'SCRIPT' || el.tagName === 'STYLE') continue;
+      const t = textOf(el);
+      if (t.length < bestLen && t.includes(q)) { best = el; bestLen = t.length; }
+    }
+    return best;
+  };
+  const locateOne = (a) => {
+    const q = norm(a.textQuote).slice(0, 80);
+    let el = null, how = 'rect';
+    if (a.selector) { try { el = document.querySelector(a.selector); } catch {} }
+    if (el && (!q || textOf(el).includes(q))) how = 'selector';
+    else {
+      const byText = q ? findText(q) : null;
+      if (byText) { el = byText; how = 'text'; }
+      else if (el) how = 'selector';
+    }
+    if (el) { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, how }; }
+    if (a.rect) return { x: a.rect.x - scrollX, y: a.rect.y - scrollY, w: a.rect.w, h: a.rect.h, how: 'rect' };
+    return null;
+  };
+  const locate = () => {
+    locateTimer = 0;
+    const points = {};
+    for (const a of anchors) { try { points[a.id] = locateOne(a); } catch { points[a.id] = null; } }
+    const key = JSON.stringify(points);
+    if (key === lastLocated) return;
+    lastLocated = key;
+    post('located', { points });
+  };
+  // Throttled: busy artifacts (timers, animations) mutate constantly.
+  const scheduleLocate = () => { if (anchors.length && !locateTimer) locateTimer = setTimeout(locate, 80); };
+  addEventListener('scroll', scheduleLocate, true);
+  addEventListener('resize', scheduleLocate);
+  addEventListener('load', scheduleLocate);
+  try { new MutationObserver(scheduleLocate).observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true }); } catch {}
+
   addEventListener('message', (e) => {
     if (e.source !== parent || !e.data || e.data.__tandem !== 1) return;
     if (e.data.type === 'pick') setPick(!!e.data.on);
+    else if (e.data.type === 'anchors') {
+      anchors = Array.isArray(e.data.list) ? e.data.list.slice(0, 500) : [];
+      lastLocated = '';
+      if (locateTimer) { clearTimeout(locateTimer); locateTimer = 0; }
+      locate();
+    }
   });
+  post('ready', {});
 })();`;
 
 /** Default look for fragments (full documents bring their own). Matches the app's card surface. */

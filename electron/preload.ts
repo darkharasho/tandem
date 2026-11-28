@@ -29,7 +29,7 @@ const api: TandemApi = {
   },
   agent: {
     conversation: (ws, board) => call('agent:conversation', ws, board),
-    send: (ws, board, text) => call('agent:send', ws, board, text),
+    send: (ws, board, text, noteIds) => call('agent:send', ws, board, text, noteIds),
     stop: (ws, board) => call('agent:stop', ws, board),
     running: (ws, board) => call('agent:running', ws, board),
     reset: (ws, board) => call('agent:reset', ws, board),
@@ -38,6 +38,11 @@ const api: TandemApi = {
       ipcRenderer.on('agent:event', listener);
       return () => ipcRenderer.removeListener('agent:event', listener);
     },
+  },
+  notes: {
+    create: (ws, board, input) => call('notes:create', ws, board, input),
+    update: (ws, board, id, patch) => call('notes:update', ws, board, id, patch),
+    remove: (ws, board, id) => call('notes:remove', ws, board, id),
   },
   artifacts: {
     create: (ws, board, input) => call('artifacts:create', ws, board, input),

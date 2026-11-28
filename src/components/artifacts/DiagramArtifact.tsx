@@ -291,6 +291,7 @@ export function DiagramArtifact({ workspaceId, boardId, artifact, source, onCont
               onPointerEnter={() => !drag && setHover(n.id)}
               onPointerLeave={() => !drag && setHover((h) => (h === n.id ? null : h))}
               data-node-id={n.id}
+              data-node-label={n.label}
             >
               <title>{n.sub ? `${n.label}\n${n.sub}` : n.label}</title>
               {shape.behind && (

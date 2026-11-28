@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { WorkspaceStore } from '../electron/services/workspaceStore';
-import { CanvasTools, ToolError, htmlWarnings, placeNext } from '../electron/services/agent/canvasTools';
+import { CanvasTools, ToolError, describeNote, htmlWarnings, placeNext } from '../electron/services/agent/canvasTools';
 
 let root: string;
 let store: WorkspaceStore;
@@ -23,6 +23,7 @@ beforeEach(async () => {
     activity: (i) => events.push(`${i.kind}:${i.title}`),
     artifact: (op, a) => events.push(`${op}:${a.id}`),
     removed: (ids) => events.push(`removed:${ids.join(',')}`),
+    note: (n) => events.push(`note:${n.id}:${n.status}`),
   });
 });
 afterEach(() => fs.rm(root, { recursive: true, force: true }));
@@ -80,7 +81,7 @@ describe('CanvasTools', () => {
 
   it('updates as a new version, optionally renaming', async () => {
     const id = idOf(await tools.create({ kind: 'html', title: 'W', source: '<p>1</p>' }));
-    const nextTurn = new CanvasTools(store, ws, board, { activity: () => {}, artifact: () => {}, removed: () => {} });
+    const nextTurn = new CanvasTools(store, ws, board, { activity: () => {}, artifact: () => {}, removed: () => {}, note: () => {} });
     const out = await nextTurn.update({ id, source: '<p>2</p>', title: 'Widget' });
     expect(out).toContain('v2');
     expect(out).toContain('"Widget"');
@@ -91,7 +92,7 @@ describe('CanvasTools', () => {
     const id = idOf(await tools.create({ kind: 'html', title: 'W', source: '<p>a</p>' }));
     await tools.edit({ id, old_string: 'a', new_string: 'b' });
     expect((await store.getBoard(ws, board)).artifacts[0].version).toBe(1); // still writing v1 this turn
-    const nextTurn = new CanvasTools(store, ws, board, { activity: () => {}, artifact: () => {}, removed: () => {} });
+    const nextTurn = new CanvasTools(store, ws, board, { activity: () => {}, artifact: () => {}, removed: () => {}, note: () => {} });
     await nextTurn.edit({ id, old_string: 'b', new_string: 'c' });
     await nextTurn.edit({ id, old_string: 'c', new_string: 'd' });
     await nextTurn.update({ id, source: '<p>e</p>' });
@@ -124,3 +125,35 @@ describe('CanvasTools', () => {
     expect((await store.getBoard(ws, board)).artifacts).toEqual([]);
   });
 });
+
+describe('notes', () => {
+  it('lists open notes with their anchors and resolves them', async () => {
+    const id = idOf(await tools.create({ kind: 'html', title: 'Calc', source: '<p id="t">Total</p>' }));
+    const n = await store.createNote(ws, board, { artifactId: id, body: 'Make it bold', anchor: { selector: '#t', textQuote: 'Total', label: '“Total”' } });
+    const listed = await tools.listNotes();
+    expect(listed).toContain(n.id);
+    expect(listed).toContain('`#t`');
+    expect(listed).toContain('near the text "Total"');
+    expect(listed).toContain('Make it bold');
+    expect(await tools.resolveNote(n.id, 'Bolded the total')).toContain('addressed');
+    expect(events).toContain(`note:${n.id}:addressed`);
+    expect(await tools.listNotes()).toBe('There are no open notes.');
+    expect(await tools.listNotes('all')).toContain('[addressed: Bolded the total]');
+  });
+
+  it('rejects unknown notes and empty summaries', async () => {
+    const id = idOf(await tools.create({ kind: 'html', title: 'Calc', source: '<p>x</p>' }));
+    const n = await store.createNote(ws, board, { artifactId: id, body: 'x', anchor: {} });
+    await expect(tools.resolveNote('nope', 'x')).rejects.toBeInstanceOf(ToolError);
+    await expect(tools.resolveNote(n.id, '  ')).rejects.toBeInstanceOf(ToolError);
+  });
+
+  it('describes whole-card and stale notes', () => {
+    const n = { id: 'n1', artifactId: 'a', anchor: {}, body: 'line1\nline2', status: 'open' as const, version: 1, createdAt: '', updatedAt: '' };
+    const d = describeNote(n, { id: 'a', title: 'A', version: 3 });
+    expect(d).toContain('about the whole artifact');
+    expect(d).toContain('pinned on v1, now v3');
+    expect(d).toContain('line1\n  line2');
+  });
+});
+

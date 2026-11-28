@@ -1,7 +1,7 @@
 // What the agent can do to a board. Plain logic over the WorkspaceStore so it
 // can be tested without the SDK; agentTools.ts wraps it as an MCP server.
 
-import { ARTIFACT_EXT, type ActivityItem, type Artifact, type ArtifactKind, type Frame } from '../../../shared/types';
+import { ARTIFACT_EXT, type ActivityItem, type Artifact, type ArtifactKind, type Frame, type Note } from '../../../shared/types';
 import { parseDiagram } from '../../../shared/diagram';
 import { CDN_ALLOWLIST } from '../artifactDocument';
 import type { WorkspaceStore } from '../workspaceStore';
@@ -13,6 +13,21 @@ export interface CanvasEvents {
   activity(item: ActivityItem): void;
   artifact(op: 'created' | 'updated', artifact: Artifact): void;
   removed(ids: string[]): void;
+  note(note: Note): void;
+}
+
+/** One note as the model sees it: where it's pinned and what it says. */
+export function describeNote(n: Note, artifact: Pick<Artifact, 'id' | 'title' | 'version'> | undefined): string {
+  const where: string[] = [];
+  if (n.anchor.label) where.push(`at ${n.anchor.label}`);
+  if (n.anchor.nodeId) where.push(`node id "${n.anchor.nodeId}"`);
+  if (n.anchor.selector) where.push(`element \`${n.anchor.selector}\``);
+  if (n.anchor.textQuote) where.push(`near the text "${n.anchor.textQuote.slice(0, 120)}"`);
+  if (where.length === 0) where.push('about the whole artifact');
+  const on = artifact ? `${artifact.id} "${artifact.title}"` : `${n.artifactId} (deleted)`;
+  const stale = artifact && artifact.version !== n.version ? `, pinned on v${n.version}, now v${artifact.version}` : '';
+  const status = n.status === 'addressed' ? ` [addressed${n.resolution ? `: ${n.resolution}` : ''}]` : '';
+  return `- note ${n.id} on ${on}${stale}; ${where.join(', ')}${status}:\n  ${n.body.replace(/\n/g, '\n  ')}`;
 }
 
 const DEFAULT_SIZE: Record<ArtifactKind, { w: number; h: number }> = {
@@ -157,6 +172,27 @@ export class CanvasTools {
     this.events.artifact('updated', a);
     this.events.activity({ kind: 'renamed', artifactId: a.id, title: a.title });
     return `Renamed to "${a.title}".`;
+  }
+
+  async listNotes(status?: 'open' | 'addressed' | 'all'): Promise<string> {
+    const board = await this.store.getBoard(this.workspaceId, this.boardId);
+    const want = status ?? 'open';
+    const notes = board.notes.filter((n) => want === 'all' || n.status === want);
+    if (notes.length === 0) return want === 'all' ? 'There are no notes on this board.' : `There are no ${want} notes.`;
+    const byId = new Map(board.artifacts.map((a) => [a.id, a]));
+    return notes.map((n) => describeNote(n, byId.get(n.artifactId))).join('\n');
+  }
+
+  /** Marks a note addressed, with a one-line account the user sees on the pin. */
+  async resolveNote(id: string, summary: string): Promise<string> {
+    const board = await this.store.getBoard(this.workspaceId, this.boardId);
+    if (!board.notes.some((n) => n.id === id)) {
+      throw new ToolError(`No note "${id}". Open notes: ${board.notes.filter((n) => n.status === 'open').map((n) => n.id).join(', ') || '(none)'}`);
+    }
+    if (!summary.trim()) throw new ToolError('summary is empty; say in a few words what you changed');
+    const note = await this.store.updateNote(this.workspaceId, this.boardId, id, { status: 'addressed', resolution: summary });
+    this.events.note(note);
+    return `Marked ${id} addressed.`;
   }
 
   async remove(ids: string[]): Promise<string> {

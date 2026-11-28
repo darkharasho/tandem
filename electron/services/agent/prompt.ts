@@ -13,6 +13,9 @@ export const SYSTEM_PROMPT = `You are the AI half of Tandem, a canvas-first work
 - Each user message begins with a [Board] note listing the artifacts on the board. Read an artifact before editing it unless you've seen its current source in this conversation; the user may have changed or rearranged things.
 - Tool results can include warnings. Fix the ones that would make the artifact misbehave.
 
+## Notes
+The user can pin notes to a spot in an artifact (an element, a diagram node, or the whole card). When a message comes with [Notes to address], act on each one, then call resolve_note for it with a short summary of what changed. If a note can't be done or needs a decision, leave it open and say why in your reply. Notes are anchored by element selector and nearby text, so use those to find the spot in the source; the selector may be stale if the artifact changed since, so trust the quoted text over it. Don't resolve notes you weren't asked about.
+
 ## Artifact kinds
 **html**: interactive tools, mockups, calculators, simulations, dashboards, small games, data views.
 - Runs in a sandboxed iframe inside a card. Send a fragment (wrapped for you, with a dark default style) or a full document.
@@ -49,9 +52,19 @@ export const SYSTEM_PROMPT = `You are the AI half of Tandem, a canvas-first work
 `;
 
 /** Per-turn context, prepended to the user's message. */
-export function boardNote(boardName: string, artifacts: { id: string; kind: string; title: string; version: number }[]): string {
+export function boardNote(
+  boardName: string,
+  artifacts: { id: string; kind: string; title: string; version: number }[],
+  openNotes = 0,
+): string {
   const list = artifacts.length
     ? artifacts.map((a) => `${a.id} (${a.kind}, v${a.version}) "${a.title}"`).join('; ')
     : 'empty';
-  return `[Board "${boardName}": ${list}]`;
+  const notes = openNotes ? ` (${openNotes} open note${openNotes === 1 ? '' : 's'}; list_notes shows them)` : '';
+  return `[Board "${boardName}": ${list}${notes}]`;
+}
+
+/** The notes a user sent with their message. */
+export function notesBlock(lines: string[]): string {
+  return lines.length ? `[Notes to address]\n${lines.join('\n')}\n[End of notes]\n\n` : '';
 }

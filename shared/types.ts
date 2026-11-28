@@ -39,8 +39,8 @@ export interface Board {
   updatedAt: string;
   viewport: Viewport;
   artifacts: Artifact[];
-  /** Filled in by Phase 4 (anchored notes). */
-  notes: unknown[];
+  /** Anchored notes pinned to this board's artifacts. */
+  notes: Note[];
 }
 
 export type ArtifactKind = 'html' | 'markdown' | 'mermaid' | 'diagram';
@@ -79,7 +79,71 @@ export interface NewArtifact {
 export interface PickedAnchor {
   selector: string;
   textQuote: string;
+  /** The element's box in document coordinates (scroll included). */
   rect: { x: number; y: number; w: number; h: number };
+  /** Where in that box the click was, as fractions. */
+  at: { x: number; y: number };
+  /** The click in frame coordinates, for placing the composer. */
+  point: { x: number; y: number };
+  tag: string;
+}
+
+/** A resolved anchor: the element's box in the card body's coordinates. */
+export interface LocatedAnchor {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Which clue found it; 'rect' means the original spot (the element is gone). */
+  how: 'node' | 'selector' | 'text' | 'rect';
+}
+
+// ── Anchored notes ────────────────────────────────────────────────────────
+
+/**
+ * Where a note is pinned inside an artifact. Several clues, tried in order, so
+ * the pin survives the artifact being rewritten:
+ *   nodeId (diagrams) → selector, if its text still matches → textQuote → rect.
+ * No clues at all means the note is about the whole card.
+ * `rect` is in the artifact's content pixels (scroll included), for the fallback.
+ */
+export interface NoteAnchor {
+  nodeId?: string;
+  selector?: string;
+  textQuote?: string;
+  rect?: { x: number; y: number; w: number; h: number };
+  /** Where in the element the pin sits, as fractions of its box (default top-left). */
+  at?: { x: number; y: number };
+  /** Short human description of the spot ("“Total” label", "Validate node"). */
+  label?: string;
+}
+
+export type NoteStatus = 'open' | 'addressed';
+
+export interface Note {
+  id: string;
+  artifactId: string;
+  anchor: NoteAnchor;
+  body: string;
+  status: NoteStatus;
+  /** Artifact version the note was pinned on. */
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  /** The AI's one-line account of what it did, when it marked the note addressed. */
+  resolution?: string;
+}
+
+export interface NewNote {
+  artifactId: string;
+  anchor: NoteAnchor;
+  body: string;
+}
+
+export interface NotePatch {
+  body?: string;
+  status?: NoteStatus;
+  resolution?: string;
 }
 
 // ── Conversation with the agent ───────────────────────────────────────────
@@ -101,6 +165,8 @@ export interface ConversationMessage {
   error?: string;
   /** Set when the user pressed Stop. */
   stopped?: boolean;
+  /** Notes sent along with a user message. */
+  noteIds?: string[];
 }
 
 /** One board's conversation, kept in boards/<id>/conversation.json. */
@@ -117,6 +183,7 @@ export type AgentEvent = { workspaceId: string; boardId: string } & (
   | { type: 'activity'; item: ActivityItem }
   | { type: 'artifact'; op: 'created' | 'updated'; artifact: Artifact }
   | { type: 'removed'; ids: string[] }
+  | { type: 'note'; note: Note }
   | { type: 'done'; message: ConversationMessage }
 );
 
@@ -141,12 +208,17 @@ export interface TandemApi {
   agent: {
     conversation(workspaceId: string, boardId: string): Promise<Conversation>;
     /** Starts a turn; progress arrives through onEvent. Rejects if a turn is already running on this board. */
-    send(workspaceId: string, boardId: string, text: string): Promise<void>;
+    send(workspaceId: string, boardId: string, text: string, noteIds?: string[]): Promise<void>;
     stop(workspaceId: string, boardId: string): Promise<void>;
     running(workspaceId: string, boardId: string): Promise<boolean>;
     /** Forgets the history and starts a fresh session. */
     reset(workspaceId: string, boardId: string): Promise<void>;
     onEvent(cb: (e: AgentEvent) => void): () => void;
+  };
+  notes: {
+    create(workspaceId: string, boardId: string, input: NewNote): Promise<Note>;
+    update(workspaceId: string, boardId: string, noteId: string, patch: NotePatch): Promise<Note>;
+    remove(workspaceId: string, boardId: string, noteId: string): Promise<void>;
   };
   artifacts: {
     create(workspaceId: string, boardId: string, input: NewArtifact): Promise<Artifact>;

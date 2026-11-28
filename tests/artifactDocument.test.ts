@@ -86,3 +86,12 @@ describe('policy', () => {
     expect(errorDocument('<img onerror=x>')).toContain('&lt;img onerror=x&gt;');
   });
 });
+
+describe('bridge script', () => {
+  it('is valid JavaScript', () => {
+    const doc = buildArtifactDocument('<p>x</p>');
+    const scripts = [...doc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    expect(scripts.length).toBeGreaterThan(0);
+    for (const s of scripts) expect(() => new Function(s)).not.toThrow();
+  });
+});

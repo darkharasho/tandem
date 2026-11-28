@@ -27,7 +27,7 @@ export function InsertMenu({ onInsert }: { onInsert: (s: Sample) => void }) {
   }, [open]);
 
   return (
-    <div ref={ref} className="absolute left-4 top-4 z-30">
+    <div ref={ref} className="relative">
       <button
         className="flex h-8 items-center gap-1.5 rounded-lg border border-subtle bg-s1/90 pl-2.5 pr-2 text-[12.5px] text-fg backdrop-blur hover:bg-s3"
         onClick={() => setOpen((o) => !o)}

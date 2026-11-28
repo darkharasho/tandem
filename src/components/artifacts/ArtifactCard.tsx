@@ -1,7 +1,11 @@
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, Code2, FileText, Maximize2, Network, RotateCw, Trash2, Workflow, Zap } from 'lucide-react';
-import type { Artifact, ArtifactKind, Frame } from '../../../shared/types';
+import type { Artifact, ArtifactKind, Frame, LocatedAnchor, Note, PickedAnchor } from '../../../shared/types';
+import { anchorLabel, locateInBody, pickInBody } from '../../lib/anchors';
+import { notes as noteStore, useNotes } from '../../lib/notesStore';
+import { useCanvasZoom } from '../BoardCanvas';
 import { InlineEdit } from '../InlineEdit';
+import { NoteLayer } from '../notes/NoteLayer';
 import { DiagramArtifact } from './DiagramArtifact';
 import { HtmlArtifact, type CanvasWheel } from './HtmlArtifact';
 import { MarkdownArtifact } from './MarkdownArtifact';
@@ -36,6 +40,9 @@ interface Props {
   onDelete(id: string): void;
   onFit(id: string, content: { w: number; h: number }, mode: FitMode): void;
   onCanvasWheel(w: CanvasWheel): void;
+  /** Placing a note: the next click on the card pins one. */
+  placing: boolean;
+  onError(err: unknown): void;
 }
 
 const KIND_ICON: Record<ArtifactKind, ReactNode> = {
@@ -65,6 +72,39 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
     }
   };
   const source = useSource(p.workspaceId, p.boardId, a);
+  const zoom = useCanvasZoom();
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  // ── Notes ──
+  const allNotes = useNotes((s) => s.notes);
+  const myNotes = useMemo(() => allNotes.filter((n) => n.artifactId === a.id), [allNotes, a.id]);
+  const [htmlLocated, setHtmlLocated] = useState<Record<string, LocatedAnchor | null>>({});
+  const nativeLocated = useNativeLocate(bodyRef, a.kind === 'html' ? [] : myNotes, `${a.version}-${a.updatedAt}-${source?.length}`);
+  const located = a.kind === 'html' ? htmlLocated : nativeLocated;
+  const anchors = useMemo(() => myNotes.map((n) => ({ id: n.id, ...n.anchor })), [myNotes]);
+  const [hover, setHover] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  useEffect(() => {
+    if (!p.placing) setHover(null);
+  }, [p.placing]);
+
+  const bodyPoint = (clientX: number, clientY: number) => {
+    const r = bodyRef.current?.getBoundingClientRect();
+    return r ? { x: (clientX - r.left) / zoom, y: (clientY - r.top) / zoom } : { x: 20, y: 20 };
+  };
+  const onPicked = (raw: PickedAnchor) => {
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+    const anchor = {
+      selector: typeof raw?.selector === 'string' ? raw.selector.slice(0, 600) : undefined,
+      textQuote: typeof raw?.textQuote === 'string' ? raw.textQuote.slice(0, 200) : undefined,
+      rect: raw?.rect ? { x: num(raw.rect.x), y: num(raw.rect.y), w: num(raw.rect.w), h: num(raw.rect.h) } : undefined,
+      at: raw?.at ? { x: num(raw.at.x), y: num(raw.at.y) } : undefined,
+    };
+    const label = anchorLabel({ ...anchor, tag: typeof raw?.tag === 'string' ? raw.tag.slice(0, 20) : undefined });
+    p.onSelect(a.id, false);
+    noteStore.startDraft({ artifactId: a.id, anchor: { ...anchor, label }, point: { x: num(raw?.point?.x), y: num(raw?.point?.y) } });
+  };
+  const nativePick = (e: React.PointerEvent | React.MouseEvent) =>
+    bodyRef.current ? pickInBody(bodyRef.current, e.target as Element, e.clientX, e.clientY, zoom) : null;
 
   // A new version or a reload starts with a clean slate.
   useEffect(() => setError(null), [a.version, a.updatedAt, reload]);
@@ -102,7 +142,16 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
           p.selected ? 'bg-s3' : 'bg-s2'
         }`}
         style={{ height: HEADER_H }}
-        onPointerDown={(e) => p.onHeaderPointerDown(e, a.id)}
+        onPointerDown={(e) => {
+          if (p.placing && e.button === 0) {
+            // A note about the whole card.
+            e.preventDefault();
+            e.stopPropagation();
+            noteStore.startDraft({ artifactId: a.id, anchor: {}, point: { x: bodyPoint(e.clientX, 0).x, y: 6 } });
+            return;
+          }
+          p.onHeaderPointerDown(e, a.id);
+        }}
         onDoubleClick={() => setEditing(true)}
       >
         <span className={p.selected ? 'text-accent' : 'text-fg-3'}>{KIND_ICON[a.kind]}</span>
@@ -154,7 +203,25 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
         </div>
       </div>
 
-      <div className="relative min-h-0 flex-1">
+      <div
+        ref={bodyRef}
+        className={`relative min-h-0 flex-1 ${p.placing && a.kind !== 'html' ? 'cursor-crosshair [&_*]:!cursor-crosshair' : ''}`}
+        onPointerMoveCapture={(e) => {
+          if (p.placing && a.kind !== 'html') setHover(nativePick(e)?.box ?? null);
+        }}
+        onPointerLeave={() => setHover(null)}
+        onPointerDownCapture={(e) => {
+          if (!p.placing || a.kind === 'html' || e.button !== 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const pick = nativePick(e);
+          setHover(null);
+          if (pick) noteStore.startDraft({ artifactId: a.id, anchor: pick.anchor, point: pick.point });
+        }}
+        onClickCapture={(e) => {
+          if (p.placing) e.preventDefault();
+        }}
+      >
         {a.kind === 'html' ? (
           <HtmlArtifact
             key={rev}
@@ -166,6 +233,11 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
             onError={setError}
             onEmit={(data) => setEmitted((prev) => ({ n: (prev?.n ?? 0) + 1, data: JSON.stringify(data) }))}
             onCanvasWheel={p.onCanvasWheel}
+            picking={p.placing}
+            anchors={anchors}
+            onLocated={setHtmlLocated}
+            onPicked={onPicked}
+            onPickCancel={() => noteStore.setPlacing(false)}
           />
         ) : source === null ? (
           <div className="p-4 text-fg-3">Loading…</div>
@@ -185,6 +257,22 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
       </div>
     </div>
 
+      <div
+        className="pointer-events-none absolute"
+        style={{ left: 1, top: HEADER_H + 1, width: frame.w - 2, height: frame.h - CHROME_H, zIndex: 20 }}
+      >
+        <NoteLayer
+          workspaceId={p.workspaceId}
+          boardId={p.boardId}
+          artifactId={a.id}
+          body={{ w: frame.w - 2, h: frame.h - CHROME_H }}
+          located={located}
+          hover={hover}
+          zoom={zoom}
+          onError={p.onError}
+        />
+      </div>
+
       <ResizeHandle className="-right-[5px] top-2 h-[calc(100%-16px)] w-[10px] cursor-ew-resize" onPointerDown={(e) => p.onResizePointerDown(e, a.id, 'r')} />
       <ResizeHandle className="-bottom-[5px] left-2 h-[10px] w-[calc(100%-16px)] cursor-ns-resize" onPointerDown={(e) => p.onResizePointerDown(e, a.id, 'b')} />
       <ResizeHandle
@@ -198,6 +286,51 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
     </div>
   );
 });
+
+/** Keeps note anchors located in a native card body as it renders, scrolls and resizes. */
+function useNativeLocate(bodyRef: React.RefObject<HTMLDivElement | null>, list: Note[], contentKey: string) {
+  const [located, setLocated] = useState<Record<string, LocatedAnchor | null>>({});
+  const zoom = useCanvasZoom();
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const listKey = JSON.stringify(list.map((n) => [n.id, n.anchor]));
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!body || list.length === 0) {
+      setLocated({});
+      return;
+    }
+    let raf = 0;
+    let last = '';
+    const run = () => {
+      raf = 0;
+      const out: Record<string, LocatedAnchor | null> = {};
+      for (const n of list) out[n.id] = locateInBody(body, n.anchor, zoomRef.current);
+      const key = JSON.stringify(out);
+      if (key !== last) {
+        last = key;
+        setLocated(out);
+      }
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(run);
+    };
+    schedule();
+    // Content renders async (Mermaid, ELK layout), so watch for it.
+    const ro = new ResizeObserver(schedule);
+    ro.observe(body);
+    const mo = new MutationObserver(schedule);
+    mo.observe(body, { subtree: true, childList: true, attributes: true, characterData: true });
+    body.addEventListener('scroll', schedule, true);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      mo.disconnect();
+      body.removeEventListener('scroll', schedule, true);
+    };
+  }, [listKey, contentKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  return located;
+}
 
 /** Loads the source of a native (non-iframe) artifact, refetching when the version changes. */
 function useSource(workspaceId: string, boardId: string, a: Artifact): string | null {

@@ -129,6 +129,21 @@ describe('AgentRunner', () => {
     expect(d.message.error).toBeUndefined();
   });
 
+  it('sends pinned notes with the message and records them', async () => {
+    const a = await store.createArtifact(ws, board, { kind: 'html', title: 'Calc', source: '<p>x</p>', frame: { x: 0, y: 0, w: 200, h: 200 } });
+    const n1 = await store.createNote(ws, board, { artifactId: a.id, body: 'Bigger total', anchor: { textQuote: 'Total' } });
+    await store.createNote(ws, board, { artifactId: a.id, body: 'Later', anchor: {} });
+    const r = runner(fake([init('s1'), ok]));
+    await r.send(ws, board, '', [n1.id]);
+    await done();
+    expect(calls[0].prompt).toContain('[Notes to address]');
+    expect(calls[0].prompt).toContain('Bigger total');
+    expect(calls[0].prompt).not.toContain('Later');
+    expect(calls[0].prompt).toContain('1 open note;');
+    expect(calls[0].prompt).toMatch(/Please address this note\.$/);
+    expect((await store.readConversation(ws, board)).messages[0].noteIds).toEqual([n1.id]);
+  });
+
   it('allows one turn per board at a time', async () => {
     const r = runner(fake([init('s'), ...Array.from({ length: 50 }, () => text('.')), ok]));
     await r.send(ws, board, 'one');

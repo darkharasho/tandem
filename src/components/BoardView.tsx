@@ -7,6 +7,8 @@ import { ArtifactCard, CHROME_H, type FitMode, type FitRequest } from './artifac
 import type { CanvasWheel } from './artifacts/HtmlArtifact';
 import { BoardCanvas, useCanvasZoom, type CanvasControls } from './BoardCanvas';
 import { InsertMenu } from './InsertMenu';
+import { notes, useNotes } from '../lib/notesStore';
+import { MessageSquarePlus } from 'lucide-react';
 
 const api = window.tandem;
 const DRAG_SLOP = 3;
@@ -15,6 +17,13 @@ const DRAG_SLOP = 3;
 export const REVEAL_EVENT = 'tandem:reveal';
 export const revealArtifact = (artifactId: string) =>
   window.dispatchEvent(new CustomEvent(REVEAL_EVENT, { detail: { artifactId } }));
+/** Brings a note's card into view and opens the note. */
+export const revealNote = (noteId: string) => {
+  const n = notes.get().notes.find((x) => x.id === noteId);
+  if (!n) return;
+  revealArtifact(n.artifactId);
+  notes.open(noteId);
+};
 
 interface Props {
   workspaceId: string;
@@ -25,6 +34,13 @@ interface Props {
 
 export function BoardView({ workspaceId, board, onBoardChange, onError }: Props) {
   const controls = useRef<CanvasControls | null>(null);
+  const noteKey = `${workspaceId}/${board.id}`;
+  const placing = useNotes((s) => s.placing);
+  // The board's notes move into the shared store (the rail reads them too).
+  useEffect(() => {
+    notes.load(noteKey, board.notes ?? []);
+    return () => notes.load('', []);
+  }, [noteKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const [selection, setSelection] = useState<string[]>([]);
   // Cards fit themselves once their content has a size: new ones exactly,
   // ones the agent just revised by growing taller if they need to.
@@ -53,6 +69,9 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
           const gone = new Set(e.ids);
           onBoardChange((b) => ({ ...b, artifacts: b.artifacts.filter((a) => !gone.has(a.id)) }));
           setSelection((sel) => sel.filter((id) => !gone.has(id)));
+          notes.removeForArtifacts(`${workspaceId}/${board.id}`, e.ids);
+        } else if (e.type === 'note') {
+          notes.upsert(`${workspaceId}/${board.id}`, e.note);
         }
       }),
     [workspaceId, board.id, onBoardChange, requestFit],
@@ -98,6 +117,7 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
       const doomed = new Set(ids);
       onBoardChange((b) => ({ ...b, artifacts: b.artifacts.filter((a) => !doomed.has(a.id)) }));
       setSelection((sel) => sel.filter((id) => !doomed.has(id)));
+      notes.removeForArtifacts(`${workspaceId}/${board.id}`, ids);
       api.artifacts.remove(workspaceId, board.id, ids).catch(onError);
     },
     [workspaceId, board.id, onBoardChange, onError],
@@ -114,7 +134,14 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
         e.preventDefault();
         remove(selRef.current);
       } else if (e.key === 'Escape') {
-        setSelection([]);
+        const s = notes.get();
+        if (s.placing) notes.setPlacing(false);
+        else if (s.draft) notes.startDraft(null);
+        else if (s.openId) notes.open(null);
+        else setSelection([]);
+      } else if ((e.key === 'n' || e.key === 'N') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        notes.setPlacing(!notes.get().placing);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -127,8 +154,38 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
       onViewportChange={saveViewport}
       isEmpty={board.artifacts.length === 0}
       controlRef={controls}
-      onBackgroundPointerDown={() => setSelection([])}
-      overlay={<InsertMenu onInsert={(s) => void insert(s)} />}
+      onBackgroundPointerDown={() => {
+        setSelection([]);
+        const s = notes.get();
+        if (s.placing) notes.setPlacing(false);
+        else if (s.draft) notes.startDraft(null);
+        else if (s.openId) notes.open(null);
+      }}
+      overlay={
+        <>
+          <div className="absolute left-4 top-4 z-30 flex items-start gap-2">
+            <InsertMenu onInsert={(s) => void insert(s)} />
+            <button
+              className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] backdrop-blur ${
+                placing ? 'border-accent bg-accent-dim text-fg' : 'border-subtle bg-s1/90 text-fg hover:bg-s3'
+              }`}
+              onClick={() => notes.setPlacing(!placing)}
+              disabled={board.artifacts.length === 0}
+              title="Pin a note to a card (N)"
+              aria-pressed={placing}
+            >
+              <MessageSquarePlus size={14} className="text-accent" />
+              Note
+            </button>
+          </div>
+          {placing && (
+            <div className="pointer-events-none absolute left-1/2 top-4 z-30 -translate-x-1/2 rounded-full border border-accent/40 bg-s2/95 px-3.5 py-1.5 text-[12px] text-fg-2 shadow-lg backdrop-blur">
+              Click any part of a card to pin a note there, or its title bar for the whole card.{' '}
+              <span className="text-fg-3">Esc to cancel</span>
+            </div>
+          )}
+        </>
+      }
     >
       <ArtifactLayer
         workspaceId={workspaceId}
@@ -160,6 +217,7 @@ interface LayerProps {
 /** Lives inside the canvas so it can read the zoom for pointer → world conversion. */
 function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardChange, onRemove, onError, controls, fits }: LayerProps) {
   const zoom = useCanvasZoom();
+  const placing = useNotes((s) => s.placing);
   const [live, setLive] = useState<Record<string, Frame> | null>(null);
   const [interacting, setInteracting] = useState(false);
   const [zOrder, setZOrder] = useState<string[]>([]);
@@ -293,6 +351,8 @@ function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardCha
           onDelete={onDelete}
           onFit={onFit}
           onCanvasWheel={onCanvasWheel}
+          placing={placing}
+          onError={onError}
         />
       ))}
     </>

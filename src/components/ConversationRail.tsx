@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ArrowUp, Eraser, FilePen, FilePlus2, PanelRightClose, Square, Tag, Trash2 } from 'lucide-react';
-import type { ActivityItem, ConversationMessage } from '../../shared/types';
-import { revealArtifact } from './BoardView';
+import { ArrowUp, ChevronDown, Eraser, FilePen, FilePlus2, MessageSquare, PanelRightClose, Send, Square, Tag, Trash2 } from 'lucide-react';
+import type { ActivityItem, ConversationMessage, Note } from '../../shared/types';
+import { noteNumber, useNotes } from '../lib/notesStore';
+import { revealArtifact, revealNote } from './BoardView';
 
 const api = window.tandem;
 
@@ -89,18 +90,24 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
     el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
   }, [draft]);
 
-  const send = useCallback(async () => {
-    const text = draft.trim();
-    if (!text || running) return;
-    setDraft('');
-    setNotice(null);
-    try {
-      await api.agent.send(workspaceId, boardId, text);
-    } catch (err) {
-      setDraft(text);
-      setNotice(err instanceof Error ? err.message : String(err));
-    }
-  }, [draft, running, workspaceId, boardId]);
+  const allNotes = useNotes((s) => s.notes);
+  const openNotes = useMemo(() => allNotes.filter((n) => n.status === 'open'), [allNotes]);
+
+  const send = useCallback(
+    async (noteIds?: string[]) => {
+      const text = draft.trim();
+      if ((!text && !noteIds?.length) || running) return;
+      setDraft('');
+      setNotice(null);
+      try {
+        await api.agent.send(workspaceId, boardId, text, noteIds);
+      } catch (err) {
+        setDraft(text);
+        setNotice(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [draft, running, workspaceId, boardId],
+  );
 
   const reset = async () => {
     setConfirmReset(false);
@@ -159,13 +166,16 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
             <p className="text-fg-3/80">Try “a pomodoro timer with a session log”, or “diagram how our checkout works”.</p>
           </div>
         ) : (
-          messages.map((m) => <Message key={m.id} m={m} />)
+          messages.map((m) => <Message key={m.id} m={m} notes={allNotes} />)
         )}
         {live && <LiveReply live={live} />}
       </div>
 
       <div className="shrink-0 p-3 pt-0">
         {notice && <div className="mb-2 px-1 text-[12px] text-danger select-text">{notice}</div>}
+        {openNotes.length > 0 && (
+          <NotesTray notes={openNotes} all={allNotes} running={running} hasDraft={!!draft.trim()} onSend={() => void send(openNotes.map((n) => n.id))} />
+        )}
         <div className="flex items-end gap-2 rounded-xl border border-subtle bg-s2 p-2 transition-colors focus-within:border-strong">
           <textarea
             ref={inputRef}
@@ -207,11 +217,12 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
   );
 }
 
-function Message({ m }: { m: ConversationMessage }) {
+function Message({ m, notes }: { m: ConversationMessage; notes: Note[] }) {
   if (m.role === 'user') {
     return (
-      <div className="ml-6 whitespace-pre-wrap rounded-lg rounded-br-sm bg-s3 px-3 py-2 text-[13.5px] leading-relaxed text-fg select-text">
-        {m.text}
+      <div className="ml-6 space-y-2 rounded-lg rounded-br-sm bg-s3 px-3 py-2">
+        <div className="whitespace-pre-wrap text-[13.5px] leading-relaxed text-fg select-text">{m.text}</div>
+        {m.noteIds && m.noteIds.length > 0 && <NoteChips ids={m.noteIds} notes={notes} />}
       </div>
     );
   }
@@ -306,6 +317,89 @@ function ReplyText({ text }: { text: string }) {
       >
         {text}
       </ReactMarkdown>
+    </div>
+  );
+}
+
+/** The notes a message carried; each opens its pin on the board. */
+function NoteChips({ ids, notes }: { ids: string[]; notes: Note[] }) {
+  return (
+    <div className="flex flex-wrap gap-1">
+      {ids.map((id) => {
+        const n = notes.find((x) => x.id === id);
+        if (!n) {
+          return (
+            <span key={id} className="rounded-md border border-subtle px-1.5 py-0.5 text-[11px] text-fg-3">
+              Deleted note
+            </span>
+          );
+        }
+        const done = n.status === 'addressed';
+        return (
+          <button
+            key={id}
+            className="flex max-w-full items-center gap-1.5 rounded-md border border-subtle bg-s2 px-1.5 py-0.5 text-[11.5px] text-fg-2 hover:border-strong hover:text-fg"
+            onClick={() => revealNote(id)}
+            title={n.body}
+          >
+            <span
+              className={`flex h-[15px] min-w-[15px] items-center justify-center rounded-full rounded-bl-[2px] px-0.5 text-[9.5px] font-semibold ${
+                done ? 'bg-[#2f7d58] text-white' : 'bg-accent text-s0'
+              }`}
+            >
+              {noteNumber(notes, id)}
+            </span>
+            <span className="truncate">{n.body}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Open notes waiting for the AI, with one button to send them all. */
+function NotesTray({ notes, all, running, hasDraft, onSend }: { notes: Note[]; all: Note[]; running: boolean; hasDraft: boolean; onSend(): void }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="mb-2 rounded-xl border border-accent/25 bg-accent-dim/60">
+      <div className="flex items-center gap-1 py-1 pl-2 pr-1">
+        <button
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 text-left text-[12px] text-fg-2 hover:text-fg"
+          onClick={() => setExpanded((e) => !e)}
+          aria-expanded={expanded}
+        >
+          <MessageSquare size={13} className="shrink-0 text-accent" />
+          <span className="truncate">
+            {notes.length} open note{notes.length === 1 ? '' : 's'}
+          </span>
+          <ChevronDown size={12} className={`shrink-0 text-fg-3 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+        </button>
+        <button
+          className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[12px] font-medium text-s0 hover:bg-accent-hover disabled:opacity-40"
+          onClick={onSend}
+          disabled={running}
+          title={hasDraft ? 'Send your message with the open notes' : 'Ask the AI to act on the open notes'}
+        >
+          <Send size={11} />
+          {hasDraft ? 'Send with notes' : 'Send to AI'}
+        </button>
+      </div>
+      {expanded && (
+        <div className="max-h-48 space-y-0.5 overflow-y-auto border-t border-accent/15 p-1">
+          {notes.map((n) => (
+            <button
+              key={n.id}
+              className="flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-left text-[12px] text-fg-2 hover:bg-s3 hover:text-fg"
+              onClick={() => revealNote(n.id)}
+            >
+              <span className="mt-[1px] flex h-[16px] min-w-[16px] items-center justify-center rounded-full rounded-bl-[2px] bg-accent px-0.5 text-[10px] font-semibold text-s0">
+                {noteNumber(all, n.id)}
+              </span>
+              <span className="line-clamp-2">{n.body}</span>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

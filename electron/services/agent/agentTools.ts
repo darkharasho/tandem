@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { CanvasTools, ToolError } from './canvasTools';
 
 export const CANVAS_SERVER = 'canvas';
-const NAMES = ['list_artifacts', 'read_artifact', 'create_artifact', 'update_artifact', 'edit_artifact', 'rename_artifact', 'delete_artifact'] as const;
+const NAMES = ['list_artifacts', 'read_artifact', 'create_artifact', 'update_artifact', 'edit_artifact', 'rename_artifact', 'delete_artifact', 'list_notes', 'resolve_note'] as const;
 /** Fully-qualified tool names, for allowedTools. */
 export const CANVAS_TOOL_NAMES = NAMES.map((n) => `mcp__${CANVAS_SERVER}__${n}`);
 
@@ -70,6 +70,18 @@ export function buildCanvasServer(t: CanvasTools): McpSdkServerConfigWithInstanc
         'Delete artifacts from the board (moved to the workspace trash). Only when the user asks for it.',
         { ids: z.array(z.string()).min(1) },
         (a) => run(() => t.remove(a.ids)),
+      ),
+      tool(
+        'list_notes',
+        "List the notes the user has pinned to artifacts: where each is anchored and what it says. Open notes by default.",
+        { status: z.enum(['open', 'addressed', 'all']).optional() },
+        (a) => run(() => t.listNotes(a.status)),
+      ),
+      tool(
+        'resolve_note',
+        "Mark a note addressed once you've acted on it. The summary is shown on the note's pin, so keep it to a short phrase about what changed.",
+        { id: z.string(), summary: z.string().describe('A few words, e.g. "Enlarged the total and made it bold"') },
+        (a) => run(() => t.resolveNote(a.id, a.summary)),
       ),
     ],
   });
