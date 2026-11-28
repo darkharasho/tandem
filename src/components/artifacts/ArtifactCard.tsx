@@ -3,7 +3,7 @@ import { AlertTriangle, Code2, FileText, Maximize2, Network, RotateCw, Trash2, W
 import type { Artifact, ArtifactKind, Frame } from '../../../shared/types';
 import { InlineEdit } from '../InlineEdit';
 import { DiagramArtifact } from './DiagramArtifact';
-import { HtmlArtifact } from './HtmlArtifact';
+import { HtmlArtifact, type CanvasWheel } from './HtmlArtifact';
 import { MarkdownArtifact } from './MarkdownArtifact';
 import { MermaidArtifact } from './MermaidArtifact';
 
@@ -35,7 +35,7 @@ interface Props {
   onRename(id: string, title: string): void;
   onDelete(id: string): void;
   onFit(id: string, content: { w: number; h: number }, mode: FitMode): void;
-  onZoomWheel(deltaY: number, clientX: number, clientY: number): void;
+  onCanvasWheel(w: CanvasWheel): void;
 }
 
 const KIND_ICON: Record<ArtifactKind, ReactNode> = {
@@ -165,7 +165,7 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
             onSize={onContent}
             onError={setError}
             onEmit={(data) => setEmitted((prev) => ({ n: (prev?.n ?? 0) + 1, data: JSON.stringify(data) }))}
-            onZoomWheel={p.onZoomWheel}
+            onCanvasWheel={p.onCanvasWheel}
           />
         ) : source === null ? (
           <div className="p-4 text-fg-3">Loading…</div>

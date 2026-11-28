@@ -86,11 +86,22 @@ const BRIDGE = String.raw`(() => {
   // Clicking inside an artifact selects its card.
   addEventListener('pointerdown', () => post('focus', {}), true);
 
-  // Ctrl/Cmd + wheel zooms the canvas, not the artifact.
+  // The wheel zooms the canvas, unless the artifact has something to scroll
+  // under the cursor (ctrl/cmd always zooms). Shift+wheel pans the canvas.
+  const scrolls = (n) => {
+    for (; n && n.nodeType === 1; n = n.parentElement) {
+      const st = getComputedStyle(n);
+      const root = n === document.scrollingElement || n === document.body;
+      const oy = root || /auto|scroll/.test(st.overflowY), ox = root || /auto|scroll/.test(st.overflowX);
+      if ((oy && n.scrollHeight > n.clientHeight + 1) || (ox && n.scrollWidth > n.clientWidth + 1)) return true;
+    }
+    return false;
+  };
   addEventListener('wheel', (e) => {
-    if (!(e.ctrlKey || e.metaKey)) return;
+    const force = e.ctrlKey || e.metaKey;
+    if (!force && !e.shiftKey && scrolls(e.target)) return;
     e.preventDefault();
-    post('wheel', { deltaY: e.deltaY, x: e.clientX, y: e.clientY });
+    post('wheel', { deltaX: e.deltaX, deltaY: e.deltaY, x: e.clientX, y: e.clientY, pan: e.shiftKey && !force });
   }, { passive: false, capture: true });
 
   // Pick mode: hover highlights an element, click reports where it is.

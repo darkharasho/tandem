@@ -7,6 +7,8 @@ import { DEFAULT_VIEWPORT, panBy, revealViewport, screenToWorld, wheelZoomFactor
 export interface CanvasControls {
   /** Zoom by `factor`, keeping the given client (window) point fixed. */
   zoomAtClient(factor: number, clientX: number, clientY: number): void;
+  /** Pans the canvas by screen pixels. */
+  pan(dx: number, dy: number): void;
   /** The world point at the centre of the visible canvas. */
   worldCenter(): { x: number; y: number };
   /** Smoothly brings a world rect into view (no-op if it's already visible). */
@@ -35,10 +37,10 @@ const DOT_GAP = 24;
  * Infinite pan/zoom surface. One transformed layer holds the world (artifact
  * cards); the dot grid is a background that tracks the transform so it costs
  * nothing to redraw. Elements marked `data-canvas-scroll` keep native scrolling
- * unless ctrl/⌘ is held.
+ * when their content actually overflows, unless ctrl/⌘ is held.
  *
- *   wheel / trackpad scroll → pan
- *   ctrl/⌘ + wheel, pinch  → zoom at cursor
+ *   wheel, ctrl/⌘ + wheel, pinch → zoom at cursor
+ *   shift + wheel                → pan
  *   drag empty canvas      → pan
  *   ⌘/ctrl 0, =, -         → reset / zoom in / zoom out
  */
@@ -89,6 +91,9 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
         const r = ref.current?.getBoundingClientRect();
         if (r) zoomBy(factor, clientX - r.left, clientY - r.top);
       },
+      pan(dx, dy) {
+        setVp((v) => panBy(v, dx, dy));
+      },
       worldCenter() {
         const r = ref.current?.getBoundingClientRect();
         return screenToWorld(vpRef.current, (r?.width ?? 0) / 2, (r?.height ?? 0) / 2);
@@ -120,15 +125,16 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
     const el = ref.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      const zooming = e.ctrlKey || e.metaKey;
-      if (!zooming && (e.target as HTMLElement | null)?.closest?.('[data-canvas-scroll]')) return;
+      const forceZoom = e.ctrlKey || e.metaKey;
+      if (!forceZoom && !e.shiftKey && ownsWheel(e.target, el)) return;
       e.preventDefault();
-      const r = el.getBoundingClientRect();
-      if (e.ctrlKey || e.metaKey) {
-        zoomBy(wheelZoomFactor(e.deltaY), e.clientX - r.left, e.clientY - r.top);
-      } else {
+      if (e.shiftKey && !forceZoom) {
+        // Shift turns vertical wheel into horizontal on some platforms; take whichever moved.
         setVp((v) => panBy(v, -e.deltaX, -e.deltaY));
+        return;
       }
+      const r = el.getBoundingClientRect();
+      zoomBy(wheelZoomFactor(e.deltaY), e.clientX - r.left, e.clientY - r.top);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -250,4 +256,14 @@ function ZoomButton({ label, onClick, children }: { label: string; onClick: () =
       {children}
     </button>
   );
+}
+
+/** A `data-canvas-scroll` region keeps the wheel only if it has something to scroll. */
+function ownsWheel(target: EventTarget | null, boundary: HTMLElement): boolean {
+  let n = target instanceof Element ? target.closest('[data-canvas-scroll]') : null;
+  while (n && n !== boundary && boundary.contains(n)) {
+    if (n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1) return true;
+    n = n.parentElement?.closest('[data-canvas-scroll]') ?? null;
+  }
+  return false;
 }

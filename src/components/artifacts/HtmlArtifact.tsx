@@ -8,8 +8,8 @@ export interface FrameEvents {
   onEmit(data: unknown): void;
   onPicked?(anchor: PickedAnchor): void;
   onPickCancel?(): void;
-  /** Ctrl/⌘+wheel inside the artifact, already mapped to window coordinates. */
-  onZoomWheel(deltaY: number, clientX: number, clientY: number): void;
+  /** A wheel the artifact didn't scroll with, already mapped to window coordinates. */
+  onCanvasWheel(w: CanvasWheel): void;
 }
 
 interface Props extends FrameEvents {
@@ -27,7 +27,16 @@ type BridgeMessage =
   | { __tandem: 1; type: 'emit'; data: unknown }
   | { __tandem: 1; type: 'picked'; anchor: PickedAnchor }
   | { __tandem: 1; type: 'pick-cancel' }
-  | { __tandem: 1; type: 'wheel'; deltaY: number; x: number; y: number };
+  | { __tandem: 1; type: 'wheel'; deltaX: number; deltaY: number; x: number; y: number; pan: boolean };
+
+export interface CanvasWheel {
+  deltaX: number;
+  deltaY: number;
+  clientX: number;
+  clientY: number;
+  /** Shift was held: pan instead of zoom. */
+  pan: boolean;
+}
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
@@ -72,7 +81,15 @@ export function HtmlArtifact({ src, title, inert, picking, ...events }: Props) {
           // Frame-internal CSS px → window px: the frame is scaled by the canvas zoom.
           const r = frame.getBoundingClientRect();
           const scale = frame.offsetWidth ? r.width / frame.offsetWidth : 1;
-          h.onZoomWheel(num(m.deltaY), r.left + num(m.x) * scale, r.top + num(m.y) * scale);
+          // Pan deltas are distances (scale them); zoom deltas are wheel notches (don't).
+          const k = m.pan === true ? scale : 1;
+          h.onCanvasWheel({
+            deltaX: num(m.deltaX) * k,
+            deltaY: num(m.deltaY) * k,
+            clientX: r.left + num(m.x) * scale,
+            clientY: r.top + num(m.y) * scale,
+            pan: m.pan === true,
+          });
           break;
         }
       }

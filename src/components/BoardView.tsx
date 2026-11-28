@@ -4,6 +4,7 @@ import { wheelZoomFactor } from '../lib/viewport';
 import { fitFrame, growFrame, moveFrames, placeNew, pressSelection, resizeFrame, type Edge } from '../lib/frames';
 import type { Sample } from '../lib/samples';
 import { ArtifactCard, CHROME_H, type FitMode, type FitRequest } from './artifacts/ArtifactCard';
+import type { CanvasWheel } from './artifacts/HtmlArtifact';
 import { BoardCanvas, useCanvasZoom, type CanvasControls } from './BoardCanvas';
 import { InsertMenu } from './InsertMenu';
 
@@ -264,8 +265,11 @@ function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardCha
     [commitFrames],
   );
 
-  const onZoomWheel = useCallback(
-    (deltaY: number, cx: number, cy: number) => controls.current?.zoomAtClient(wheelZoomFactor(deltaY), cx, cy),
+  const onCanvasWheel = useCallback(
+    (w: CanvasWheel) =>
+      w.pan
+        ? controls.current?.pan(-w.deltaX, -w.deltaY)
+        : controls.current?.zoomAtClient(wheelZoomFactor(w.deltaY), w.clientX, w.clientY),
     [controls],
   );
 
@@ -288,7 +292,7 @@ function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardCha
           onRename={onRename}
           onDelete={onDelete}
           onFit={onFit}
-          onZoomWheel={onZoomWheel}
+          onCanvasWheel={onCanvasWheel}
         />
       ))}
     </>
