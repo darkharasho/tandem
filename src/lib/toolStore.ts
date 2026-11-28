@@ -54,3 +54,20 @@ export function toolForKey(
 }
 
 export const isPanning = (s: Pick<ToolState, 'tool' | 'spaceHeld'>) => s.tool === 'hand' || s.spaceHeld;
+
+const INTERACTIVE_ROLES = new Set(['button', 'menuitem', 'checkbox', 'switch']);
+
+/** Whether a Space key press should act as "hold to pan" (vs. belonging to the focused control). */
+export function spacePans(
+  e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean },
+  target: { tagName: string; isContentEditable?: boolean; role?: string | null; href?: boolean; inRail?: boolean } | null,
+): boolean {
+  if (e.key !== ' ' || e.ctrlKey || e.metaKey || e.altKey) return false;
+  if (!target) return true;
+  if (target.isContentEditable || target.inRail) return false;
+  const tag = target.tagName.toUpperCase();
+  if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'SUMMARY'].includes(tag)) return false;
+  if (tag === 'A' && target.href) return false;
+  if (target.role && INTERACTIVE_ROLES.has(target.role)) return false;
+  return true;
+}

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { isPanning, toolForKey, tools } from '../src/lib/toolStore';
+import { isPanning, spacePans, toolForKey, tools } from '../src/lib/toolStore';
 
 const key = (k: string, mod: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean }> = {}) => ({
   key: k,
@@ -48,5 +48,27 @@ describe('tools store', () => {
     tools.setSpace(false);
     tools.set('hand');
     expect(isPanning(tools.get())).toBe(true);
+  });
+});
+
+describe('spacePans', () => {
+  const space = key(' ');
+  it('pans from the canvas and plain elements', () => {
+    expect(spacePans(space, { tagName: 'DIV' })).toBe(true);
+    expect(spacePans(space, null)).toBe(true);
+  });
+  it('leaves Space to interactive controls, the rail and text fields', () => {
+    expect(spacePans(space, { tagName: 'BUTTON' })).toBe(false);
+    expect(spacePans(space, { tagName: 'SELECT' })).toBe(false);
+    expect(spacePans(space, { tagName: 'TEXTAREA' })).toBe(false);
+    expect(spacePans(space, { tagName: 'DIV', role: 'menuitem' })).toBe(false);
+    expect(spacePans(space, { tagName: 'A', href: true })).toBe(false);
+    expect(spacePans(space, { tagName: 'DIV', inRail: true })).toBe(false);
+    expect(spacePans(space, { tagName: 'DIV', isContentEditable: true })).toBe(false);
+  });
+  it('ignores modified Space and other keys', () => {
+    expect(spacePans(key(' ', { ctrlKey: true }), { tagName: 'DIV' })).toBe(false);
+    expect(spacePans(key(' ', { altKey: true }), { tagName: 'DIV' })).toBe(false);
+    expect(spacePans(key('a'), { tagName: 'DIV' })).toBe(false);
   });
 });

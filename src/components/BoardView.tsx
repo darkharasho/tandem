@@ -7,7 +7,7 @@ import { ArtifactCard, CHROME_H, type FitMode, type FitRequest } from './artifac
 import type { CanvasWheel } from './artifacts/HtmlArtifact';
 import { BoardCanvas, useCanvasZoom, type CanvasControls } from './BoardCanvas';
 import { Toolbar } from './Toolbar';
-import { isPanning, toolForKey, tools, useTool } from '../lib/toolStore';
+import { isPanning, spacePans, toolForKey, tools, useTool } from '../lib/toolStore';
 import { notes, useNotes } from '../lib/notesStore';
 
 const api = window.tandem;
@@ -125,6 +125,13 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
     [workspaceId, board.id, onBoardChange, onError],
   );
 
+  /** Toggles note pick mode; it needs the Select tool (Hand's overlay would swallow the click). */
+  function enterNotePlacing() {
+    const on = !notes.get().placing;
+    if (on) tools.set('select');
+    notes.setPlacing(on);
+  }
+
   // Delete/Backspace removes the selection (it goes to .trash, not oblivion); Escape clears it.
   const selRef = useRef(selection);
   selRef.current = selection;
@@ -132,13 +139,23 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
     const isEditing = (t: HTMLElement | null) => !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
     const onKey = (e: KeyboardEvent) => {
       const editing = isEditing(e.target as HTMLElement | null);
-      if (editing) return;
-      if (e.key === ' ' || e.code === 'Space') {
-        // Hold Space to pan. No page scroll, no button activation, no key-repeat churn.
-        e.preventDefault();
-        if (!e.repeat) tools.setSpace(true);
+      const el = e.target instanceof HTMLElement ? e.target : null;
+      if (e.key === ' ') {
+        // Hold Space to pan, unless a focused control owns the key. No page scroll, no key-repeat churn.
+        const target = el && {
+          tagName: el.tagName,
+          isContentEditable: el.isContentEditable,
+          role: el.getAttribute('role'),
+          href: el.hasAttribute('href'),
+          inRail: !!el.closest('aside'),
+        };
+        if (spacePans(e, target)) {
+          e.preventDefault();
+          if (!e.repeat) tools.setSpace(true);
+        }
         return;
       }
+      if (editing) return;
       const next = toolForKey(e, editing);
       if ((e.key === 'Delete' || e.key === 'Backspace') && selRef.current.length) {
         e.preventDefault();
@@ -158,11 +175,11 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
         tools.set(next);
       } else if ((e.key === 'n' || e.key === 'N') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
-        notes.setPlacing(!notes.get().placing);
+        enterNotePlacing();
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key !== ' ' && e.code !== 'Space') return;
+      if (e.key !== ' ') return;
       if (tools.get().spaceHeld) e.preventDefault();
       tools.setSpace(false);
     };
@@ -198,7 +215,7 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
           <Toolbar
             controls={controls}
             placingNote={placing}
-            onToggleNote={() => notes.setPlacing(!placing)}
+            onToggleNote={enterNotePlacing}
             onInsert={(s) => void insert(s)}
             disabledNote={board.artifacts.length === 0}
           />
