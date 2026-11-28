@@ -227,3 +227,25 @@ describe('artifacts', () => {
     expect(trash.some((t) => t.includes(a.id))).toBe(true);
   });
 });
+
+describe('diagram layout', () => {
+  it('stores hand positions beside the versions and keeps them across revisions', async () => {
+    const ws = await store.create('W');
+    const board = ws.boards[0].id;
+    const frame = { x: 0, y: 0, w: 400, h: 300 };
+    const d = await store.createArtifact(ws.id, board, { kind: 'diagram', title: 'Flow', source: '{"nodes":[{"id":"a"}]}', frame });
+    expect(await store.readArtifactLayout(ws.id, board, d.id)).toEqual({});
+    await store.saveArtifactLayout(ws.id, board, d.id, { a: { x: 10.4, y: 20 }, bad: { x: NaN, y: 1 } } as never);
+    await store.updateArtifactSource(ws.id, board, d.id, '{"nodes":[{"id":"a"},{"id":"b"}]}');
+    expect(await store.readArtifactLayout(ws.id, board, d.id)).toEqual({ a: { x: 10, y: 20 } });
+    const files = await fs.readdir(path.join(root, ws.id, 'boards', board, 'artifacts', d.id));
+    expect(files.sort()).toEqual(['layout.json', 'v1.json', 'v2.json']);
+  });
+
+  it('refuses a layout for non-diagram artifacts', async () => {
+    const ws = await store.create('W');
+    const board = ws.boards[0].id;
+    const h = await store.createArtifact(ws.id, board, { kind: 'html', title: 'H', source: '', frame: { x: 0, y: 0, w: 200, h: 200 } });
+    await expect(store.saveArtifactLayout(ws.id, board, h.id, {})).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+});

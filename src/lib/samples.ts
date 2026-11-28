@@ -74,15 +74,52 @@ A quick brief to react to.
 `,
   },
   {
+    kind: 'diagram',
+    label: 'Workflow diagram',
+    title: 'Sign-up flow',
+    size: { w: 900, h: 470 },
+    source: JSON.stringify(
+      {
+        direction: 'LR',
+        groups: [{ id: 'api', label: 'API', tone: 'blue' }],
+        nodes: [
+          { id: 'visitor', label: 'Visitor', shape: 'person', tone: 'slate' },
+          { id: 'signup', label: 'Sign up', shape: 'pill', tone: 'gold' },
+          { id: 'validate', label: 'Validate form', sub: 'zod schema', icon: 'check', tone: 'blue', group: 'api' },
+          { id: 'valid', label: 'Valid?', shape: 'diamond', tone: 'violet', group: 'api' },
+          { id: 'create', label: 'Create account', sub: 'auth service', shape: 'hexagon', icon: 'settings', tone: 'green' },
+          { id: 'users', label: 'users', shape: 'cylinder', tone: 'green' },
+          { id: 'welcome', label: 'Welcome email', icon: 'mail', shape: 'stack', tone: 'teal' },
+          { id: 'errors', label: 'Show errors', sub: 'inline, per field', shape: 'document', tone: 'red' },
+          { id: 'idea', label: 'Rate-limit sign ups?', shape: 'note', tone: 'gold' },
+        ],
+        edges: [
+          { from: 'visitor', to: 'signup' },
+          { from: 'signup', to: 'validate' },
+          { from: 'validate', to: 'valid' },
+          { from: 'valid', to: 'create', label: 'yes' },
+          { from: 'valid', to: 'errors', label: 'no' },
+          { from: 'create', to: 'users' },
+          { from: 'create', to: 'welcome', style: 'dashed' },
+          { from: 'errors', to: 'signup', label: 'fix & retry', style: 'dashed' },
+        ],
+      },
+      null,
+      2,
+    ),
+  },
+  {
     kind: 'mermaid',
-    label: 'Mermaid diagram',
-    title: 'How Tandem works',
-    size: { w: 520, h: 340 },
-    source: `flowchart LR
-  You -->|direction| Conversation
-  Conversation --> AI
-  AI -->|artifacts| Board
-  Board -->|notes & plans| AI
-  You -->|use, pin notes| Board`,
+    label: 'Sequence diagram (Mermaid)',
+    title: 'Sign-in sequence',
+    size: { w: 520, h: 380 },
+    source: `sequenceDiagram
+  participant U as You
+  participant A as App
+  participant S as Server
+  U->>A: Enter email
+  A->>S: POST /session
+  S-->>A: Magic link sent
+  A-->>U: Check your inbox`,
   },
 ];

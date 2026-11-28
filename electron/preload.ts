@@ -34,6 +34,8 @@ const api: TandemApi = {
     rename: (ws, board, id, title) => call('artifacts:rename', ws, board, id, title),
     setFrames: (ws, board, frames) => call('artifacts:setFrames', ws, board, frames),
     remove: (ws, board, ids) => call('artifacts:remove', ws, board, ids),
+    layout: (ws, board, id) => call('artifacts:layout', ws, board, id),
+    saveLayout: (ws, board, id, layout) => call('artifacts:saveLayout', ws, board, id, layout),
     url: (workspaceId, boardId, artifactId, version) => artifactUrl({ workspaceId, boardId, artifactId, version }),
   },
 };

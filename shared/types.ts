@@ -1,5 +1,7 @@
 // Data model shared by the main process (which owns the files) and the renderer.
 
+import type { DiagramLayout } from './diagram';
+
 export const SCHEMA_VERSION = 1;
 
 export interface BoardRef {
@@ -41,9 +43,9 @@ export interface Board {
   notes: unknown[];
 }
 
-export type ArtifactKind = 'html' | 'markdown' | 'mermaid';
+export type ArtifactKind = 'html' | 'markdown' | 'mermaid' | 'diagram';
 
-export const ARTIFACT_EXT: Record<ArtifactKind, string> = { html: 'html', markdown: 'md', mermaid: 'mmd' };
+export const ARTIFACT_EXT: Record<ArtifactKind, string> = { html: 'html', markdown: 'md', mermaid: 'mmd', diagram: 'json' };
 
 /** Position and size in world (canvas) coordinates. */
 export interface Frame {
@@ -105,6 +107,9 @@ export interface TandemApi {
     rename(workspaceId: string, boardId: string, artifactId: string, title: string): Promise<Artifact>;
     setFrames(workspaceId: string, boardId: string, frames: Record<string, Frame>): Promise<void>;
     remove(workspaceId: string, boardId: string, artifactIds: string[]): Promise<void>;
+    /** Hand-placed diagram node positions (not versioned; survive content revisions). */
+    layout(workspaceId: string, boardId: string, artifactId: string): Promise<DiagramLayout>;
+    saveLayout(workspaceId: string, boardId: string, artifactId: string, layout: DiagramLayout): Promise<void>;
     /** URL of the sandboxed document for an HTML artifact version. */
     url(workspaceId: string, boardId: string, artifactId: string, version: number): string;
   };

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Code2, FileText, Plus, Workflow } from 'lucide-react';
+import { ChevronDown, Code2, FileText, Network, Plus, Workflow } from 'lucide-react';
 import type { ArtifactKind } from '../../shared/types';
 import { SAMPLES, type Sample } from '../lib/samples';
 
@@ -7,6 +7,7 @@ const ICON: Record<ArtifactKind, React.ReactNode> = {
   html: <Code2 size={13} />,
   markdown: <FileText size={13} />,
   mermaid: <Workflow size={13} />,
+  diagram: <Network size={13} />,
 };
 
 export function InsertMenu({ onInsert }: { onInsert: (s: Sample) => void }) {

@@ -11,6 +11,7 @@ import {
   parseArtifactUrl,
 } from './services/artifactDocument';
 import type { Frame, NewArtifact, Viewport } from '../shared/types';
+import type { DiagramLayout } from '../shared/diagram';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -91,7 +92,18 @@ function createWindow() {
   if (saved?.maximized) win.maximize();
   win.once('ready-to-show', () => win.show());
   // getNormalBounds() is the un-maximised size, so restoring from maximised still has a sensible size.
-  win.on('close', () => saveWindowState(stateFile, { bounds: win.getNormalBounds(), maximized: win.isMaximized() }));
+  // Saved shortly after every resize/move as well as on close, so a crash or kill doesn't lose it.
+  const save = () => saveWindowState(stateFile, { bounds: win.getNormalBounds(), maximized: win.isMaximized() });
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  const saveSoon = () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(save, 500);
+  };
+  for (const ev of ['resize', 'move', 'maximize', 'unmaximize'] as const) win.on(ev as 'resize', saveSoon);
+  win.on('close', () => {
+    clearTimeout(saveTimer);
+    save();
+  });
 
   // Never let the app window itself navigate away or open popups in-process;
   // external links go to the system browser.
@@ -159,6 +171,10 @@ function registerIpc() {
     store.setArtifactFrames(ws, board, frames),
   );
   handle('artifacts:remove', (ws: string, board: string, ids: string[]) => store.removeArtifacts(ws, board, ids));
+  handle('artifacts:layout', (ws: string, board: string, id: string) => store.readArtifactLayout(ws, board, id));
+  handle('artifacts:saveLayout', (ws: string, board: string, id: string, layout: DiagramLayout) =>
+    store.saveArtifactLayout(ws, board, id, layout),
+  );
 }
 
 app.whenReady().then(() => {

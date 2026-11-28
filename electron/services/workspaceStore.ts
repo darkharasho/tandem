@@ -8,6 +8,7 @@
 //         board.json              viewport, artifact metadata, notes
 //         artifacts/<artifactId>/
 //           v1.html, v2.html …    one file per source version
+//           layout.json           hand-placed diagram nodes (not versioned)
 //     .trash/<id>-<timestamp>/    deleted workspaces/boards (never hard-deleted)
 //
 // No Electron imports, so it runs under plain Node in tests.
@@ -27,6 +28,7 @@ import {
   type Workspace,
   type WorkspaceSummary,
 } from '../../shared/types';
+import { cleanLayout, type DiagramLayout } from '../../shared/diagram';
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const TRASH_DIR = '.trash';
@@ -392,6 +394,28 @@ export class WorkspaceStore {
         ...board,
         artifacts: board.artifacts.map((a) => (clean[a.id] ? { ...a, ...clean[a.id] } : a)),
       });
+    });
+  }
+
+  /** Hand-placed node positions for a diagram; empty when it has only automatic layout. */
+  async readArtifactLayout(wsId: string, boardId: string, artifactId: string): Promise<DiagramLayout> {
+    await this.findArtifact(wsId, boardId, artifactId);
+    try {
+      const raw = await fs.readFile(path.join(this.artifactDir(wsId, boardId, artifactId), 'layout.json'), 'utf8');
+      return cleanLayout(JSON.parse(raw));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT' || err instanceof SyntaxError) return {};
+      throw err;
+    }
+  }
+
+  async saveArtifactLayout(wsId: string, boardId: string, artifactId: string, layout: DiagramLayout): Promise<void> {
+    const clean = cleanLayout(layout);
+    if (Object.keys(clean).length > 2000) throw new StoreError('invalid_input', 'Layout has too many nodes');
+    return this.withLock(wsId, async () => {
+      const { artifact } = await this.findArtifact(wsId, boardId, artifactId);
+      if (artifact.kind !== 'diagram') throw new StoreError('invalid_input', 'Only diagrams have a layout');
+      await writeJsonAtomic(path.join(this.artifactDir(wsId, boardId, artifactId), 'layout.json'), clean);
     });
   }
 

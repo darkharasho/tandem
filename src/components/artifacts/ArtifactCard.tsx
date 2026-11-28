@@ -1,7 +1,8 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Code2, FileText, Maximize2, RotateCw, Trash2, Workflow, Zap } from 'lucide-react';
+import { AlertTriangle, Code2, FileText, Maximize2, Network, RotateCw, Trash2, Workflow, Zap } from 'lucide-react';
 import type { Artifact, ArtifactKind, Frame } from '../../../shared/types';
 import { InlineEdit } from '../InlineEdit';
+import { DiagramArtifact } from './DiagramArtifact';
 import { HtmlArtifact } from './HtmlArtifact';
 import { MarkdownArtifact } from './MarkdownArtifact';
 import { MermaidArtifact } from './MermaidArtifact';
@@ -19,6 +20,8 @@ interface Props {
   selected: boolean;
   /** True while any card is being dragged or resized. */
   inert: boolean;
+  /** Fit to content as soon as the content reports its size (new cards). */
+  autoFit: boolean;
   onHeaderPointerDown(e: React.PointerEvent, id: string): void;
   onResizePointerDown(e: React.PointerEvent, id: string, edge: ResizeEdge): void;
   onSelect(id: string, additive: boolean): void;
@@ -32,6 +35,7 @@ const KIND_ICON: Record<ArtifactKind, ReactNode> = {
   html: <Code2 size={13} />,
   markdown: <FileText size={13} />,
   mermaid: <Workflow size={13} />,
+  diagram: <Network size={13} />,
 };
 
 export const ArtifactCard = memo(function ArtifactCard(p: Props) {
@@ -41,6 +45,14 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
   const [emitted, setEmitted] = useState<{ n: number; data: string } | null>(null);
   const [reload, setReload] = useState(0);
   const contentSize = useRef<{ w: number; h: number } | null>(null);
+  const autoFitPending = useRef(p.autoFit);
+  const onContent = (s: { w: number; h: number }) => {
+    contentSize.current = s;
+    if (autoFitPending.current && s.w > 0 && s.h > 0) {
+      autoFitPending.current = false;
+      p.onFit(a.id, s);
+    }
+  };
   const source = useSource(p.workspaceId, p.boardId, a);
 
   // A new version or a reload starts with a clean slate.
@@ -113,15 +125,15 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
         {a.version > 1 && <span className="font-mono text-[10px] text-fg-3">v{a.version}</span>}
 
         <div className="flex items-center" onPointerDown={(e) => e.stopPropagation()}>
+          {(a.kind === 'html' || a.kind === 'diagram') && (
+            <HeaderButton label="Fit to content" onClick={() => contentSize.current && p.onFit(a.id, contentSize.current)}>
+              <Maximize2 size={12} />
+            </HeaderButton>
+          )}
           {a.kind === 'html' && (
-            <>
-              <HeaderButton label="Fit to content" onClick={() => contentSize.current && p.onFit(a.id, contentSize.current)}>
-                <Maximize2 size={12} />
-              </HeaderButton>
-              <HeaderButton label="Reload" onClick={() => setReload((r) => r + 1)}>
-                <RotateCw size={12} />
-              </HeaderButton>
-            </>
+            <HeaderButton label="Reload" onClick={() => setReload((r) => r + 1)}>
+              <RotateCw size={12} />
+            </HeaderButton>
           )}
           <HeaderButton label="Delete (Del)" onClick={() => p.onDelete(a.id)} danger>
             <Trash2 size={12} />
@@ -137,7 +149,7 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
             title={a.title}
             inert={p.inert}
             onFocus={() => p.onSelect(a.id, false)}
-            onSize={(s) => (contentSize.current = s)}
+            onSize={onContent}
             onError={setError}
             onEmit={(data) => setEmitted((prev) => ({ n: (prev?.n ?? 0) + 1, data: JSON.stringify(data) }))}
             onZoomWheel={p.onZoomWheel}
@@ -146,6 +158,14 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
           <div className="p-4 text-fg-3">Loading…</div>
         ) : a.kind === 'markdown' ? (
           <MarkdownArtifact source={source} />
+        ) : a.kind === 'diagram' ? (
+          <DiagramArtifact
+            workspaceId={p.workspaceId}
+            boardId={p.boardId}
+            artifact={a}
+            source={source}
+            onContentSize={onContent}
+          />
         ) : (
           <MermaidArtifact source={source} />
         )}

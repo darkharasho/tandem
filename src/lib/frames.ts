@@ -21,11 +21,11 @@ export function resizeFrame(f: Frame, edge: Edge, dx: number, dy: number): Frame
   };
 }
 
-/** Grows/shrinks a card so its body fits the reported content size. Width only ever grows. */
+/** Sizes a card so its body fits the reported content size. */
 export function fitFrame(f: Frame, content: { w: number; h: number }, headerH: number): Frame {
   return {
     ...f,
-    w: Math.round(Math.min(MAX_FIT, Math.max(f.w, content.w))),
+    w: Math.round(Math.min(MAX_FIT, Math.max(MIN_W, content.w))),
     h: Math.round(Math.min(MAX_FIT, Math.max(MIN_H, content.h + headerH))),
   };
 }

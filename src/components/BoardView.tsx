@@ -20,6 +20,8 @@ interface Props {
 export function BoardView({ workspaceId, board, onBoardChange, onError }: Props) {
   const controls = useRef<CanvasControls | null>(null);
   const [selection, setSelection] = useState<string[]>([]);
+  // Cards created this session fit themselves once their content has a size.
+  const [fresh, setFresh] = useState<Set<string>>(() => new Set());
 
   const saveViewport = (vp: Viewport) => {
     api.boards.saveViewport(workspaceId, board.id, vp).catch(onError);
@@ -35,6 +37,7 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
         frame: placeNew(center, s.size, board.artifacts.length),
       });
       onBoardChange((b) => ({ ...b, artifacts: [...b.artifacts, a] }));
+      setFresh((f) => new Set(f).add(a.id));
       setSelection([a.id]);
     } catch (err) {
       onError(err);
@@ -88,6 +91,7 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
         onRemove={remove}
         onError={onError}
         controls={controls}
+        fresh={fresh}
       />
     </BoardCanvas>
   );
@@ -102,10 +106,11 @@ interface LayerProps {
   onRemove: (ids: string[]) => void;
   onError: (err: unknown) => void;
   controls: React.RefObject<CanvasControls | null>;
+  fresh: Set<string>;
 }
 
 /** Lives inside the canvas so it can read the zoom for pointer → world conversion. */
-function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardChange, onRemove, onError, controls }: LayerProps) {
+function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardChange, onRemove, onError, controls, fresh }: LayerProps) {
   const zoom = useCanvasZoom();
   const [live, setLive] = useState<Record<string, Frame> | null>(null);
   const [interacting, setInteracting] = useState(false);
@@ -227,6 +232,7 @@ function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardCha
           z={zOrder.indexOf(a.id) + 1}
           selected={selection.includes(a.id)}
           inert={interacting}
+          autoFit={fresh.has(a.id)}
           onHeaderPointerDown={onHeaderPointerDown}
           onResizePointerDown={onResizePointerDown}
           onSelect={select}

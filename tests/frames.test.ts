@@ -17,8 +17,9 @@ describe('frames', () => {
     expect(resizeFrame(f, 'rb', -9999, -9999)).toEqual({ ...f, w: MIN_W, h: MIN_H });
   });
 
-  it('fits height to content plus header, only growing width', () => {
-    expect(fitFrame(f, { w: 200, h: 500 }, 32)).toEqual({ ...f, w: 400, h: 532 });
+  it('fits to content plus header', () => {
+    expect(fitFrame(f, { w: 200, h: 500 }, 32)).toEqual({ ...f, w: 200, h: 532 });
+    expect(fitFrame(f, { w: 20, h: 500 }, 32)).toMatchObject({ w: MIN_W });
     expect(fitFrame(f, { w: 640, h: 10 }, 32)).toEqual({ ...f, w: 640, h: MIN_H });
     expect(fitFrame(f, { w: 99999, h: 99999 }, 32)).toMatchObject({ w: 2400, h: 2400 });
   });
