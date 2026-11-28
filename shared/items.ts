@@ -82,6 +82,28 @@ export function freeEnds(items: BoardItem[], removedIds: Set<string>, lookup: (i
   return out;
 }
 
+/** How far from the other end a free point is put when an end has nowhere to go. */
+const LOOSE_END = 120;
+
+/**
+ * An arrow whose attached ends all resolve via `lookup`. An end attached to a
+ * missing id takes `live`'s end (the same arrow as it is on the board now) when
+ * that one resolves, else becomes a free point beside the other end. Returns
+ * `arrow` itself when nothing needed fixing.
+ */
+export function repairArrowEnds(arrow: ArrowItem, lookup: (id: string) => Frame | undefined, live?: ArrowItem): ArrowItem {
+  const ok = (e: ArrowEnd) => !('id' in e) || lookup(e.id) !== undefined;
+  if (ok(arrow.from) && ok(arrow.to)) return arrow;
+  const fix = (e: ArrowEnd, liveEnd: ArrowEnd | undefined, other: ArrowEnd, dir: 1 | -1): ArrowEnd => {
+    if (ok(e)) return e;
+    if (liveEnd && ok(liveEnd)) return liveEnd;
+    const o = ok(other) ? resolveEnd(other, lookup) : { x: 0, y: 0 };
+    const edge = o.box ? (dir === 1 ? o.box.x + o.box.w : o.box.x) : o.x;
+    return { x: Math.round(edge + dir * LOOSE_END), y: Math.round(o.y) };
+  };
+  return { ...arrow, from: fix(arrow.from, live?.from, arrow.to, -1), to: fix(arrow.to, live?.to, arrow.from, 1) };
+}
+
 function gap(a: Frame, b: Frame): number {
   const dx = Math.max(0, a.x - (b.x + b.w), b.x - (a.x + a.w));
   const dy = Math.max(0, a.y - (b.y + b.h), b.y - (a.y + a.h));
@@ -130,25 +152,6 @@ export function describeItem(i: BoardItem, ctx: { label(id: string): string | un
   const place = ctx.near ?? `at ${Math.round(i.x)},${Math.round(i.y)}`;
   const kind = i.type === 'sticky' ? `sticky ${i.id} (${i.color}, ${i.by}, ${place})` : `shape ${i.id} (${i.shape}, ${i.by}, ${place})`;
   return `${kind}: "${oneLine(i.text)}"${state}`;
-}
-
-function sameIgnoringStamp(a: BoardItem, b: BoardItem): boolean {
-  return JSON.stringify({ ...a, updatedAt: '' }) === JSON.stringify({ ...b, updatedAt: '' });
-}
-
-/** Every id added, removed or changed (ignoring updatedAt), with its prior state. */
-export function diffItems(before: BoardItem[], after: BoardItem[]): ItemChange[] {
-  const old = new Map(before.map((i) => [i.id, i]));
-  const out: ItemChange[] = [];
-  const seen = new Set<string>();
-  for (const i of after) {
-    seen.add(i.id);
-    const prev = old.get(i.id);
-    if (!prev) out.push({ id: i.id, before: null });
-    else if (!sameIgnoringStamp(prev, i)) out.push({ id: i.id, before: prev });
-  }
-  for (const i of before) if (!seen.has(i.id)) out.push({ id: i.id, before: i });
-  return out;
 }
 
 /** Combines change lists; the earliest `before` for each id wins. */

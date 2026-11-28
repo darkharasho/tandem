@@ -39,6 +39,13 @@ describe('itemsBlock', () => {
     expect(itemsBlock([], [art])).toBe('');
   });
 
+  it('never places an item near a done one', () => {
+    // s1 sits right beside done d1, and farther (within reach) from the artifact.
+    const items = [sticky('s1', { x: 500, y: 0 }), sticky('d1', { x: 650, y: 0, done: true })];
+    expect(itemsBlock(items, [art]).split('\n')[1]).toBe('sticky s1 (yellow, you, near "Tip calculator"): "hi"');
+    expect(itemsBlock([sticky('s1', { x: 2000, y: 0 }), sticky('d1', { x: 2130, y: 0, done: true })], [art]).split('\n')[1]).toBe('sticky s1 (yellow, you, at 2000,0): "hi"');
+  });
+
   it('prefers the target of an open arrow over the nearest thing', () => {
     const items = [sticky('s1', { x: 450, y: 0 }), shape('b2', { x: 2000, y: 2000 }), arrow('a1', { from: { id: 's1' }, to: { id: 'b2' } })];
     expect(itemsBlock(items, [art]).split('\n')[1]).toBe('sticky s1 (yellow, you, near b2): "hi"');

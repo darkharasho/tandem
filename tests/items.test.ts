@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrowPoints, cleanEditorText, describeItem, diffItems, freeEnds, mergeItemChanges, mergeItemReply, nearestTo, resolveEnd } from '../shared/items';
+import { arrowPoints, cleanEditorText, describeItem, freeEnds, mergeItemChanges, mergeItemReply, nearestTo, repairArrowEnds, resolveEnd } from '../shared/items';
 import type { ArrowItem, Frame, StickyItem } from '../shared/types';
 
 const sticky = (id: string, text = 'hi', updatedAt = 't1'): StickyItem => ({
@@ -55,16 +55,26 @@ describe('nearestTo', () => {
   });
 });
 
-describe('diffItems', () => {
-  it('lists added, removed and changed, not updatedAt-only', () => {
-    const a = sticky('a'); const b = sticky('b'); const c = sticky('c');
-    const before = [a, b, c];
-    const after = [sticky('a', 'hi', 't9'), { ...b, text: 'new' }, sticky('d')];
-    const d = diffItems(before, after);
-    expect(d).toHaveLength(3);
-    expect(d).toContainEqual({ id: 'b', before: b });
-    expect(d).toContainEqual({ id: 'c', before: c });
-    expect(d).toContainEqual({ id: 'd', before: null });
+describe('repairArrowEnds', () => {
+  const box = { x: 0, y: 0, w: 100, h: 100 };
+  const lookup = (id: string) => (id === 's' ? box : undefined);
+  const arrow: ArrowItem = { id: 'a', type: 'arrow', from: { id: 's' }, to: { id: 'gone' }, by: 'you', createdAt: 't0', updatedAt: 't0' };
+  it('leaves an arrow whose ends all resolve alone', () => {
+    const fine = { ...arrow, to: { x: 5, y: 5 } };
+    expect(repairArrowEnds(fine, lookup)).toBe(fine);
+  });
+  it("takes the live arrow's end for a missing one", () => {
+    expect(repairArrowEnds(arrow, lookup, { ...arrow, to: { x: 400, y: 60 } })).toMatchObject({ from: { id: 's' }, to: { x: 400, y: 60 } });
+  });
+  it('else puts the missing end beside the other one', () => {
+    expect(repairArrowEnds(arrow, lookup)).toMatchObject({ from: { id: 's' }, to: { x: 220, y: 50 } });
+    expect(repairArrowEnds({ ...arrow, from: { id: 'gone' }, to: { x: 500, y: 10 } }, lookup)).toMatchObject({ from: { x: 380, y: 10 } });
+  });
+  it('gives two missing ends distinct points', () => {
+    const r = repairArrowEnds({ ...arrow, from: { id: 'x' } }, lookup);
+    expect(r.from).not.toEqual(r.to);
+    expect(r.from).not.toHaveProperty('id');
+    expect(r.to).not.toHaveProperty('id');
   });
 });
 

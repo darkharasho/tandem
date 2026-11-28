@@ -41,7 +41,7 @@ function fake(...scripts: (unknown[] | Error)[]): () => Promise<QueryFn> {
         if ((args.options.abortController as AbortController).signal.aborted) throw new Error('aborted');
         // A function stands in for the model's tool calls: it changes the board directly.
         if (typeof m === 'function') {
-          await m();
+          await m(args);
           continue;
         }
         await new Promise((r) => setTimeout(r, 1));
@@ -51,6 +51,15 @@ function fake(...scripts: (unknown[] | Error)[]): () => Promise<QueryFn> {
   };
   return async () => fn;
 }
+
+/** Calls one of the turn's canvas tools the way the SDK would; returns its text, throws on a tool error. */
+async function callTool(args: { options: Record<string, unknown> }, name: string, input: Record<string, unknown>): Promise<string> {
+  const server = (args.options.mcpServers as Record<string, { instance: { _registeredTools: Record<string, { handler: Function }> } }>).canvas;
+  const r = await server.instance._registeredTools[name].handler(input, {});
+  if (r.isError) throw new Error(r.content[0].text);
+  return r.content[0].text;
+}
+const itemIdIn = (text: string) => text.match(/(item-[\w-]+)/)![1];
 
 function runner(q: () => Promise<QueryFn>) {
   return new AgentRunner(store, (e) => events.push(e), q);
@@ -225,9 +234,9 @@ describe('plans', () => {
     const r = runner(
       fake([
         init('s1'),
-        async () => {
-          aiId = (await store.createItem(ws, board, { type: 'sticky', text: 'ai', frame: { ...frame, x: 400 } }, 'ai')).id;
-          await store.updateItems(ws, board, { [mine.id]: { done: true, resolution: 'ok' } });
+        async (args: { options: Record<string, unknown> }) => {
+          aiId = itemIdIn(await callTool(args, 'add_sticky', { text: 'ai', x: 400, y: 0 }));
+          await callTool(args, 'mark_item_done', { id: mine.id, resolution: 'ok' });
         },
         text('Done.'),
         ok,
@@ -237,10 +246,10 @@ describe('plans', () => {
     await idle();
     const { run } = await store.readPlan(ws, board, plan.id);
     expect(run.steps.s1.itemChanges).toEqual([
-      { id: mine.id, before: expect.objectContaining({ id: mine.id, text: 'mine' }) },
       { id: aiId, before: null },
+      { id: mine.id, before: expect.objectContaining({ id: mine.id, text: 'mine' }) },
     ]);
-    expect(run.steps.s1.itemChanges![0].before).not.toHaveProperty('done');
+    expect(run.steps.s1.itemChanges![1].before).not.toHaveProperty('done');
 
     events.length = 0;
     await r.undoStep(ws, board, plan.id, 's1');
@@ -253,7 +262,7 @@ describe('plans', () => {
   it('undo skips an item the user already deleted', async () => {
     const { plan } = await setup();
     let aiId = '';
-    const r = runner(fake([init('s1'), async () => void (aiId = (await store.createItem(ws, board, { type: 'sticky', text: 'ai', frame }, 'ai')).id), text('Done.'), ok]));
+    const r = runner(fake([init('s1'), async (args: { options: Record<string, unknown> }) => void (aiId = itemIdIn(await callTool(args, 'add_sticky', { text: 'ai', x: 0, y: 0 }))), text('Done.'), ok]));
     await r.runPlan(ws, board, plan.id);
     await idle();
     await store.removeItems(ws, board, [aiId]);
@@ -265,7 +274,7 @@ describe('plans', () => {
     const { plan } = await setup();
     const sticky = await store.createItem(ws, board, { type: 'sticky', text: 's', frame }, 'you');
     const arrow = await store.createItem(ws, board, { type: 'arrow', from: { id: sticky.id }, to: { x: 500, y: 500 } }, 'you');
-    const r = runner(fake([init('s1'), () => store.removeItems(ws, board, [sticky.id]), text('Done.'), ok]));
+    const r = runner(fake([init('s1'), (args: { options: Record<string, unknown> }) => callTool(args, 'delete_items', { ids: [sticky.id] }), text('Done.'), ok]));
     await r.runPlan(ws, board, plan.id);
     await idle();
     expect((await store.getBoard(ws, board)).items.map((i) => i.id)).toEqual([arrow.id]);
@@ -282,9 +291,9 @@ describe('plans', () => {
     const r = runner(
       fake([
         init('s1'),
-        async () => {
-          aiId = (await store.createItem(ws, board, { type: 'sticky', text: 'ai', frame }, 'ai')).id;
-          await store.updateItems(ws, board, { [keep.id]: { done: true } });
+        async (args: { options: Record<string, unknown> }) => {
+          aiId = itemIdIn(await callTool(args, 'add_sticky', { text: 'ai', x: 0, y: 0 }));
+          await callTool(args, 'mark_item_done', { id: keep.id, resolution: 'ok' });
         },
         text('Done.'),
         ok,
@@ -304,6 +313,71 @@ describe('plans', () => {
     expect(items[0].done).toBeUndefined();
     expect(events.filter((e) => e.type === 'items')).toHaveLength(1);
     expect(events.find((e) => e.type === 'items')).toMatchObject({ removed: [aiId] });
+  });
+
+  it("undo leaves the user's own mid-step item edits alone", async () => {
+    const { plan } = await setup();
+    const e = await store.createItem(ws, board, { type: 'sticky', text: 'e', frame }, 'you');
+    let aiId = '';
+    let userId = '';
+    const r = runner(
+      fake([
+        init('s1'),
+        async (args: { options: Record<string, unknown> }) => {
+          aiId = itemIdIn(await callTool(args, 'add_sticky', { text: 'ai', x: 400, y: 0 }));
+          // The user, meanwhile, on the canvas:
+          userId = (await store.createItem(ws, board, { type: 'sticky', text: 'u', frame: { ...frame, x: 800 } }, 'you')).id;
+          await store.updateItems(ws, board, { [e.id]: { text: 'e edited', frame: { ...frame, x: 50 } } });
+        },
+        text('Done.'),
+        ok,
+      ]),
+    );
+    await r.runPlan(ws, board, plan.id);
+    await idle();
+    expect((await store.readPlan(ws, board, plan.id)).run.steps.s1.itemChanges).toEqual([{ id: aiId, before: null }]);
+    await r.undoStep(ws, board, plan.id, 's1');
+    const items = (await store.getBoard(ws, board)).items;
+    expect(items.map((i) => i.id).sort()).toEqual([e.id, userId].sort());
+    expect(items.find((i) => i.id === e.id)).toMatchObject({ text: 'e edited', x: 50 });
+  });
+
+  it('undo frees an arrow end whose artifact the step deleted, instead of leaving it dangling', async () => {
+    const { card, plan } = await setup();
+    const s = await store.createItem(ws, board, { type: 'sticky', text: 's', frame: { ...frame, x: 600 } }, 'you');
+    const arrow = await store.createItem(ws, board, { type: 'arrow', from: { id: s.id }, to: { id: card.id } }, 'you');
+    const r = runner(fake([init('s1'), (args: { options: Record<string, unknown> }) => callTool(args, 'delete_artifact', { ids: [card.id] }), text('Done.'), ok]));
+    await r.runPlan(ws, board, plan.id);
+    await idle();
+    const freed = (await store.getBoard(ws, board)).items.find((i) => i.id === arrow.id);
+    expect(freed).toMatchObject({ from: { id: s.id }, to: { x: expect.any(Number), y: expect.any(Number) } });
+    await r.undoStep(ws, board, plan.id, 's1');
+    const after = (await store.getBoard(ws, board)).items.find((i) => i.id === arrow.id);
+    expect(after).toMatchObject({ from: { id: s.id }, to: (freed as { to: unknown }).to });
+    expect((after as { to: object }).to).not.toHaveProperty('id');
+  });
+
+  it('undo turns a missing arrow end into a free point when the arrow is gone too', async () => {
+    const { card, plan } = await setup();
+    const s = await store.createItem(ws, board, { type: 'sticky', text: 's', frame: { ...frame, x: 600, y: 0 } }, 'you');
+    const arrow = await store.createItem(ws, board, { type: 'arrow', from: { id: s.id }, to: { id: card.id } }, 'you');
+    const r = runner(
+      fake([
+        init('s1'),
+        async (args: { options: Record<string, unknown> }) => {
+          await callTool(args, 'delete_artifact', { ids: [card.id] });
+          await callTool(args, 'delete_items', { ids: [arrow.id] });
+        },
+        text('Done.'),
+        ok,
+      ]),
+    );
+    await r.runPlan(ws, board, plan.id);
+    await idle();
+    await r.undoStep(ws, board, plan.id, 's1');
+    const after = (await store.getBoard(ws, board)).items.find((i) => i.id === arrow.id);
+    expect(after).toMatchObject({ from: { id: s.id }, to: { x: expect.any(Number), y: expect.any(Number) } });
+    expect((after as { to: object }).to).not.toHaveProperty('id');
   });
 
   it('pauses after the current step, and keeps chat waiting meanwhile', async () => {

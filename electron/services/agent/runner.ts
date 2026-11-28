@@ -7,8 +7,8 @@
 
 import crypto from 'node:crypto';
 import path from 'node:path';
-import type { AgentEvent, Artifact, BoardItem, ConversationMessage, PlanDoc, PlanRun, PlanStep, StepChange, StepRun } from '../../../shared/types';
-import { diffItems, mergeItemChanges } from '../../../shared/items';
+import type { AgentEvent, ArrowItem, Artifact, BoardItem, ConversationMessage, ItemChange, PlanDoc, PlanRun, PlanStep, StepChange, StepRun } from '../../../shared/types';
+import { boxOf, mergeItemChanges, repairArrowEnds } from '../../../shared/items';
 import { firstSentence, mergeChanges, nextStep, progress, stepRun } from '../../../shared/plan';
 import type { WorkspaceStore } from '../workspaceStore';
 import { CanvasTools, describeNote } from './canvasTools';
@@ -65,6 +65,8 @@ interface TurnResult {
   stopped: boolean;
   /** A plan the model asked to start (start_plan) once the turn ends. */
   startPlan?: string;
+  /** What the turn's item tools changed (see CanvasTools.itemChanges). */
+  itemChanges: ItemChange[];
 }
 
 export class AgentRunner {
@@ -255,7 +257,7 @@ export class AgentRunner {
       console.error('[agent] could not save the reply', err);
     }
     this.emit({ ...base, type: 'done', message });
-    return { text: message.text, error, stopped: run.stopped, startPlan };
+    return { text: message.text, error, stopped: run.stopped, startPlan, itemChanges: tools.itemChanges };
   }
 
   // ── Plans ──────────────────────────────────────────────────────────────
@@ -328,7 +330,7 @@ export class AgentRunner {
       // Framed items first, so arrows restored after them find their ends.
       const put = itemChanges.flatMap((c) => (c.before ? [c.before] : [])).sort((a, b) => Number(a.type === 'arrow') - Number(b.type === 'arrow'));
       const removal = drop.length ? await this.store.removeItems(ws, board, drop) : { removed: [], updated: [] };
-      const good = this.store.validItems(put);
+      const good = this.reattachable(this.store.validItems(put), await this.store.getBoard(ws, board));
       let failure: unknown;
       let restored: BoardItem[] = [];
       try {
@@ -347,6 +349,19 @@ export class AgentRunner {
       r.steps[stepId] = { status: 'todo' };
       return { ...r, state: r.state === 'done' ? 'paused' : r.state };
     });
+  }
+
+  /**
+   * Restored arrows can't point at what's no longer on the board (an artifact the
+   * step deleted stays deleted): such an end keeps the live arrow's end, already
+   * freed when its target went, or else becomes a free point.
+   */
+  private reattachable(put: BoardItem[], now: { artifacts: Artifact[]; items: BoardItem[] }): BoardItem[] {
+    const restored = new Map(put.map((i) => [i.id, i]));
+    const items = [...now.items.map((i) => restored.get(i.id) ?? i), ...put.filter((i) => !now.items.some((x) => x.id === i.id))];
+    const lookup = (id: string) => boxOf(id, now.artifacts, items);
+    const live = new Map(now.items.flatMap((i) => (i.type === 'arrow' ? [[i.id, i] as const] : [])));
+    return put.map((i) => (i.type === 'arrow' ? repairArrowEnds(i, lookup, live.get(i.id) as ArrowItem | undefined) : i));
   }
 
   private async setRun(ws: string, board: string, planId: string, fn: (r: PlanRun, plan: PlanDoc) => PlanRun): Promise<Artifact> {
@@ -382,7 +397,6 @@ export class AgentRunner {
     });
     const boardBefore = await this.store.getBoard(ws, board);
     const before = new Map(boardBefore.artifacts.map((a) => [a.id, a.version]));
-    const itemsBefore = boardBefore.items;
 
     const user: ConversationMessage = {
       id: crypto.randomUUID(),
@@ -397,7 +411,8 @@ export class AgentRunner {
     const result = await this.turn(ws, board, run, conv.sessionId, conv.messages.slice(0, -1), user, assistantId, planStepPrompt(plan, doc, pr, step, n));
 
     const boardAfter = await this.store.getBoard(ws, board);
-    const itemChanges = diffItems(itemsBefore, boardAfter.items);
+    // Only what the AI's tools did: the user may be editing items while the step runs.
+    const itemChanges = result.itemChanges;
     const changes: StepChange[] = boardAfter.artifacts
       .filter((a) => a.id !== plan.id && a.version !== before.get(a.id))
       .map((a) => ({ artifactId: a.id, title: a.title, from: before.get(a.id) ?? 0, to: a.version }));

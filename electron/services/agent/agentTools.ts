@@ -117,7 +117,7 @@ export function buildCanvasServer(t: CanvasTools): McpSdkServerConfigWithInstanc
         { id: z.string() },
         (a) => run(() => t.startPlan(a.id)),
       ),
-      tool('list_items', 'List the stickies, shapes and arrows on the board (including done ones) with ids, colours, authors and positions.', {}, () =>
+      tool('list_items', 'List the stickies, shapes and arrows on the board (including done ones) with ids, colours, authors, positions and sizes.', {}, () =>
         run(() => t.listItems()),
       ),
       tool(

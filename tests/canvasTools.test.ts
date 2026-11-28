@@ -261,4 +261,49 @@ describe('item tools', () => {
     expect(events).toContain(`items:;removed:${s}`);
     expect(events).toContain('deleted:Sticky "x"');
   });
+
+  it('lists framed items with their position and size', async () => {
+    await tools.addSticky({ text: 'a', x: 10, y: 20 });
+    await tools.addShape({ shape: 'rect', x: 300, y: 40, w: 180, h: 90 });
+    const out = await tools.listItems();
+    expect(out).toContain('at 10,20, 200×200');
+    expect(out).toContain('at 300,40, 180×90');
+  });
+
+  it('will not mark an arrow done', async () => {
+    const s = itemId(await tools.addSticky({ text: 'a', x: 0, y: 0 }));
+    const a = itemId(await tools.addArrow({ from: s, to: { x: 500, y: 500 } }));
+    await expect(tools.markItemDone(a, 'ok')).rejects.toBeInstanceOf(ToolError);
+    expect((await items()).find((i) => i.id === a)?.done).toBeUndefined();
+  });
+
+  it('records only what its own item tools changed, each with its first before-state', async () => {
+    const mine = await store.createItem(ws, board, { type: 'sticky', text: 'mine', frame: { x: 0, y: 0, w: 200, h: 200 } }, 'you');
+    const art = await store.createArtifact(ws, board, { kind: 'markdown', title: 'T', source: '# t', frame: { x: 600, y: 0, w: 300, h: 200 } });
+    const arrow = await store.createItem(ws, board, { type: 'arrow', from: { id: mine.id }, to: { id: art.id } }, 'you');
+    const user = await store.createItem(ws, board, { type: 'sticky', text: 'user', frame: { x: 0, y: 400, w: 200, h: 200 } }, 'you');
+    const s = itemId(await tools.addSticky({ text: 'ai', x: 0, y: 800 }));
+    await tools.updateItem({ id: s, text: 'ai 2' });
+    await tools.updateItem({ id: mine.id, text: 'edited' });
+    await tools.markItemDone(mine.id, 'ok');
+    await store.updateItems(ws, board, { [user.id]: { text: 'user edit' } });
+    await tools.remove([art.id]);
+    expect(tools.itemChanges).toEqual([
+      { id: s, before: null },
+      { id: mine.id, before: mine },
+      { id: arrow.id, before: arrow },
+    ]);
+  });
+
+  it('records the item it deletes and the arrows that deletion frees', async () => {
+    const a = itemId(await tools.addSticky({ text: 'a', x: 0, y: 0 }));
+    const user = await store.createItem(ws, board, { type: 'sticky', text: 'u', frame: { x: 600, y: 0, w: 200, h: 200 } }, 'you');
+    const arrow = await store.createItem(ws, board, { type: 'arrow', from: { id: user.id }, to: { x: 900, y: 900 } }, 'you');
+    await tools.deleteItems([user.id]);
+    expect(tools.itemChanges).toEqual([
+      { id: a, before: null },
+      { id: user.id, before: user },
+      { id: arrow.id, before: arrow },
+    ]);
+  });
 });

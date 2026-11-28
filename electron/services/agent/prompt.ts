@@ -118,7 +118,8 @@ export function itemsBlock(
   };
   const candidates = [
     ...artifacts.map((a) => ({ id: a.id, frame: { x: a.x, y: a.y, w: a.w, h: a.h } })),
-    ...items.filter(isFramed).map((i) => ({ id: i.id, frame: { x: i.x, y: i.y, w: i.w, h: i.h } })),
+    // Done items are hidden from the block, so they'd make a puzzling landmark.
+    ...items.filter(isFramed).filter((i) => !i.done).map((i) => ({ id: i.id, frame: { x: i.x, y: i.y, w: i.w, h: i.h } })),
   ];
   const near = (i: BoardItem): string | undefined => {
     if (!isFramed(i)) return undefined;

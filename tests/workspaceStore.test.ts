@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { BoardItem } from '../shared/types';
 import { StoreError, WorkspaceStore, makeId } from '../electron/services/workspaceStore';
+import { itemsBlock } from '../electron/services/agent/prompt';
 
 let root: string;
 let store: WorkspaceStore;
@@ -394,6 +395,26 @@ describe('board items', () => {
     expect(b.notes).toEqual([]);
   });
 
+  it('normalises items read from board.json, dropping malformed ones', async () => {
+    const good = await store.createItem(ws, board, { type: 'sticky', text: 'ok', frame });
+    const file = path.join(root, ws, 'boards', board, 'board.json');
+    const raw = JSON.parse(await fs.readFile(file, 'utf8'));
+    const { text: _t, ...noText } = good;
+    raw.items.push({ ...noText, id: 'item-notext' }, { id: 'item-junk', type: 'blob' }, null);
+    await fs.writeFile(file, JSON.stringify(raw));
+    const items = (await store.getBoard(ws, board)).items;
+    expect(items.map((i) => i.id)).toEqual([good.id, 'item-notext']);
+    expect(items[0]).toEqual(good);
+    expect(items[1]).toMatchObject({ text: '' });
+    expect(() => itemsBlock(items, [])).not.toThrow();
+  });
+
+  it('rejects an arrow from a thing to itself', async () => {
+    const s = await store.createItem(ws, board, { type: 'sticky', frame });
+    await expect(store.createItem(ws, board, { type: 'arrow', from: { id: s.id }, to: { id: s.id } })).rejects.toMatchObject({ code: 'invalid_input' });
+    expect((await store.getBoard(ws, board)).items).toHaveLength(1);
+  });
+
   it('creates a sticky with defaults and a cleaned frame', async () => {
     const s = await store.createItem(ws, board, { type: 'sticky', frame: { x: 1.4, y: 2, w: 10, h: 10 } });
     expect(s).toMatchObject({ type: 'sticky', color: 'yellow', text: '', by: 'you', x: 1, y: 2, w: 120, h: 80 });
@@ -452,7 +473,7 @@ describe('board items', () => {
     expect(items[1]).toMatchObject({ text: 'world', color: 'blue', shape: 'ellipse' });
     await store.updateItems(ws, board, { [a.id]: { done: false } });
     const again = (await store.getBoard(ws, board)).items[0];
-    expect(again.done).toBe(false);
+    expect(again.done).toBeUndefined();
     expect('resolution' in again).toBe(false);
     await expect(store.updateItems(ws, board, { 'item-missing': { text: 'x' } })).rejects.toMatchObject({ code: 'not_found' });
   });

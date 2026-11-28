@@ -1,7 +1,7 @@
 // What the agent can do to a board. Plain logic over the WorkspaceStore so it
 // can be tested without the SDK; agentTools.ts wraps it as an MCP server.
 
-import { ARTIFACT_EXT, type ActivityItem, type ArrowEnd, type Artifact, type ArtifactKind, type BoardItem, type Frame, type ItemColor, type ItemPatch, type Note, type ShapeType } from '../../../shared/types';
+import { ARTIFACT_EXT, type ActivityItem, type ArrowEnd, type Artifact, type ArtifactKind, type BoardItem, type Frame, type ItemChange, type ItemColor, type ItemPatch, type Note, type ShapeType } from '../../../shared/types';
 import { boxOf, describeItem, isFramed } from '../../../shared/items';
 import { parseDiagram } from '../../../shared/diagram';
 import { parsePlan, serializePlan, stepRun } from '../../../shared/plan';
@@ -115,6 +115,8 @@ const describe = (a: Artifact) => `${a.id} (${a.kind}, v${a.version}) "${a.title
 export class CanvasTools {
   /** Artifacts already given a new version during this turn; later edits amend it. */
   private revised = new Set<string>();
+  /** Items this turn's tools changed, each with its state before the first change (null = created). */
+  private touched = new Map<string, BoardItem | null>();
 
   constructor(
     private store: WorkspaceStore,
@@ -124,6 +126,22 @@ export class CanvasTools {
     /** Shown on the versions this turn makes (e.g. the plan step). */
     private versionNote?: string,
   ) {}
+
+  /** What this turn's tools did to items, for undoing a plan step; the user's own edits aren't in it. */
+  get itemChanges(): ItemChange[] {
+    return [...this.touched].map(([id, before]) => ({ id, before }));
+  }
+
+  /** Records `before` for `id` unless an earlier change this turn already did. */
+  private touch(id: string, before: BoardItem | null): void {
+    if (!this.touched.has(id)) this.touched.set(id, before);
+  }
+
+  /** Records the arrows whose ends attach to `ids` (removing those frees the ends). */
+  private touchAttached(items: BoardItem[], ids: Set<string>): void {
+    const on = (e: ArrowEnd) => 'id' in e && ids.has(e.id);
+    for (const i of items) if (i.type === 'arrow' && !ids.has(i.id) && (on(i.from) || on(i.to))) this.touch(i.id, i);
+  }
 
   private get origin() {
     return { by: 'ai' as const, ...(this.versionNote ? { note: this.versionNote } : {}) };
@@ -274,7 +292,9 @@ export class CanvasTools {
 
   async remove(ids: string[]): Promise<string> {
     const doomed = await Promise.all(ids.map((id) => this.find(id)));
+    const { items } = await this.snapshot();
     await this.store.removeArtifacts(this.workspaceId, this.boardId, ids);
+    this.touchAttached(items, new Set(ids));
     this.events.removed(ids);
     for (const a of doomed) this.events.activity({ kind: 'deleted', artifactId: a.id, title: a.title });
     return `Deleted ${doomed.map((a) => `"${a.title}"`).join(', ')} (moved to the workspace trash).`;
@@ -302,7 +322,8 @@ export class CanvasTools {
     if (items.length === 0) return 'There are no stickies, shapes or arrows on this board.';
     const titles = new Map(artifacts.map((a) => [a.id, `artifact "${a.title}"`]));
     const label = (id: string) => titles.get(id) ?? (items.some((i) => i.id === id) ? id : undefined);
-    return items.map((i) => `- ${describeItem(i, { label })}`).join('\n');
+    const place = (i: BoardItem) => (isFramed(i) ? `at ${Math.round(i.x)},${Math.round(i.y)}, ${Math.round(i.w)}×${Math.round(i.h)}` : undefined);
+    return items.map((i) => `- ${describeItem(i, { label, near: place(i) })}`).join('\n');
   }
 
   private async placeItem(size: { w: number; h: number }, a: { near?: string; x?: number; y?: number; w?: number; h?: number }): Promise<Frame> {
@@ -319,6 +340,7 @@ export class CanvasTools {
   }
 
   private announce(item: BoardItem, text: string): string {
+    this.touch(item.id, null);
     this.events.items([item]);
     this.events.activity({ kind: 'created', itemId: item.id, title: itemTitle(item) });
     return text;
@@ -369,15 +391,18 @@ export class CanvasTools {
       }
     }
     const [item] = await this.store.updateItems(this.workspaceId, this.boardId, { [a.id]: patch });
+    this.touch(cur.id, cur);
     this.events.items([item]);
     this.events.activity({ kind: 'updated', itemId: item.id, title: itemTitle(item) });
     return `Updated ${describeItem(item, { label: () => undefined })}`;
   }
 
   async markItemDone(id: string, resolution: string): Promise<string> {
-    await this.findItem(id);
+    const cur = await this.findItem(id);
+    if (cur.type === 'arrow') throw new ToolError('Only stickies and shapes can be marked done; arrows can\'t.');
     if (!resolution.trim()) throw new ToolError('resolution is empty; say in a few words what you did');
     const [item] = await this.store.updateItems(this.workspaceId, this.boardId, { [id]: { done: true, resolution } });
+    this.touch(cur.id, cur);
     this.events.items([item]);
     this.events.activity({ kind: 'done', itemId: item.id, title: itemTitle(item) });
     return `Marked ${id} done.`;
@@ -387,6 +412,8 @@ export class CanvasTools {
     const { items } = await this.snapshot();
     const doomed = ids.map((id) => items.find((i) => i.id === id) ?? (() => { throw this.unknown(id); })());
     const { removed, updated } = await this.store.removeItems(this.workspaceId, this.boardId, ids);
+    for (const id of removed) this.touch(id, items.find((i) => i.id === id)!);
+    this.touchAttached(items, new Set(removed));
     this.events.items(updated, removed);
     for (const i of doomed) this.events.activity({ kind: 'deleted', itemId: i.id, title: itemTitle(i) });
     return `Deleted ${doomed.map((i) => i.id).join(', ')}.`;

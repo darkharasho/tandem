@@ -175,6 +175,7 @@ function cleanItemInput(input: NewItem, exists: (id: string) => boolean): ItemBo
       return { type: 'shape', shape: cleanShapeType(input.shape), text: cleanItemText(input.text), color: cleanItemColor(input.color), ...cleanFrame(input.frame, ITEM_MIN) };
     case 'arrow': {
       const out: Omit<ArrowItem, 'id' | 'createdAt' | 'updatedAt' | 'by'> = { type: 'arrow', from: cleanEnd(input.from, exists), to: cleanEnd(input.to, exists) };
+      if ('id' in out.from && 'id' in out.to && out.from.id === out.to.id) throw new StoreError('invalid_input', 'An arrow cannot start and end on the same thing');
       const text = cleanItemText(input.text);
       if (text) out.text = text;
       return out;
@@ -196,6 +197,15 @@ function cleanWholeItem(i: BoardItem): BoardItem {
   const resolution = clip(i.resolution, 400);
   if (resolution) out.resolution = resolution;
   return out;
+}
+
+/** A stored item, normalised; none if it is malformed. */
+function cleanStoredItem(i: BoardItem): BoardItem[] {
+  try {
+    return [cleanWholeItem(i)];
+  } catch {
+    return [];
+  }
 }
 
 export function cleanAnchor(a: NoteAnchor | undefined): NoteAnchor {
@@ -413,7 +423,8 @@ export class WorkspaceStore {
     if (board.id !== boardId) throw new StoreError('corrupt', `Board ${boardId} has an unexpected shape`);
     const notes = Array.isArray(board.notes) ? board.notes : [];
     const artifacts = board.artifacts.map((a) => (a.kind === 'plan' && !a.plan ? { ...a, plan: newRun() } : a));
-    const items = Array.isArray(board.items) ? board.items : [];
+    // Items are normalised (a missing text reads as ""), and damaged ones dropped, rather than breaking every reader.
+    const items = Array.isArray(board.items) ? board.items.flatMap(cleanStoredItem) : [];
     return { ...board, notes, items, artifacts };
   }
 
@@ -770,8 +781,12 @@ export class WorkspaceStore {
           if (patch.frame !== undefined) Object.assign(out, cleanFrame(patch.frame, out.type === 'sticky' ? STICKY_MIN : ITEM_MIN));
         }
         if (patch.done !== undefined) {
-          out.done = !!patch.done;
-          if (!out.done) delete out.resolution;
+          // Stored only when true, as on read.
+          if (patch.done) out.done = true;
+          else {
+            delete out.done;
+            delete out.resolution;
+          }
         }
         const resolution = clip(patch.resolution, 400);
         if (resolution && out.done) out.resolution = resolution;
@@ -803,19 +818,12 @@ export class WorkspaceStore {
     });
   }
 
-  /** Upserts whole items verbatim (validated). Used to restore items on undo. */
   /** The items putItems would accept, dropping malformed ones (for restoring stored undo data). */
   validItems(items: BoardItem[]): BoardItem[] {
-    return items.filter((i) => {
-      try {
-        cleanWholeItem(i);
-        return true;
-      } catch {
-        return false;
-      }
-    });
+    return items.filter((i) => cleanStoredItem(i).length > 0);
   }
 
+  /** Upserts whole items verbatim (validated). Used to restore items on undo. */
   async putItems(wsId: string, boardId: string, items: BoardItem[]): Promise<void> {
     if (!Array.isArray(items)) throw new StoreError('invalid_input', 'Items must be a list');
     const clean = items.map(cleanWholeItem);
