@@ -65,6 +65,11 @@ describe('plan runs', () => {
     expect(r.steps.s1.itemChanges).toEqual([{ id: 'n', before: null }, { id: 'a', before: sticky }]);
   });
 
+  it('keeps up to a full board of item changes', () => {
+    const itemChanges = Array.from({ length: 500 }, (_, i) => ({ id: `i${i}`, before: null }));
+    expect(cleanRun({ steps: { s1: { status: 'done', itemChanges } } }).steps.s1.itemChanges).toHaveLength(500);
+  });
+
   it('takes a first sentence for summaries', () => {
     expect(firstSentence('Added the form. It validates too.')).toBe('Added the form.');
     expect(firstSentence('no stop here')).toBe('no stop here');

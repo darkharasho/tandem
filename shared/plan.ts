@@ -1,5 +1,6 @@
 // Pure helpers for plan artifacts, shared by the main process, renderer and tests.
 
+import { MAX_ITEMS } from './items';
 import type { ItemChange, PlanDoc, PlanRun, PlanStep, StepChange, StepRun, StepStatus } from './types';
 
 export const MAX_STEPS = 40;
@@ -95,7 +96,6 @@ export function mergeChanges(prev: StepChange[] | undefined, next: StepChange[])
   return [...by.values()];
 }
 
-const MAX_ITEM_CHANGES = 200;
 const ITEM_TYPES = ['sticky', 'shape', 'arrow'];
 
 function validItemChange(c: unknown): c is ItemChange {
@@ -125,7 +125,7 @@ export function cleanRun(r: unknown): PlanRun {
         .map((c) => ({ artifactId: c.artifactId, title: text(c.title, 120), from: c.from, to: c.to }));
     }
     if (Array.isArray(s.itemChanges)) {
-      const kept = s.itemChanges.filter(validItemChange).slice(0, MAX_ITEM_CHANGES);
+      const kept = s.itemChanges.filter(validItemChange).slice(0, MAX_ITEMS);
       if (kept.length) out.itemChanges = kept;
     }
     if (typeof s.finishedAt === 'string') out.finishedAt = s.finishedAt;

@@ -7,7 +7,7 @@
 
 import crypto from 'node:crypto';
 import path from 'node:path';
-import type { AgentEvent, Artifact, ConversationMessage, PlanDoc, PlanRun, PlanStep, StepChange, StepRun } from '../../../shared/types';
+import type { AgentEvent, Artifact, BoardItem, ConversationMessage, PlanDoc, PlanRun, PlanStep, StepChange, StepRun } from '../../../shared/types';
 import { diffItems, mergeItemChanges } from '../../../shared/items';
 import { firstSentence, mergeChanges, nextStep, progress, stepRun } from '../../../shared/plan';
 import type { WorkspaceStore } from '../workspaceStore';
@@ -327,11 +327,21 @@ export class AgentRunner {
       const drop = itemChanges.filter((c) => c.before === null && present.has(c.id)).map((c) => c.id);
       // Framed items first, so arrows restored after them find their ends.
       const put = itemChanges.flatMap((c) => (c.before ? [c.before] : [])).sort((a, b) => Number(a.type === 'arrow') - Number(b.type === 'arrow'));
-      const { removed, updated } = drop.length ? await this.store.removeItems(ws, board, drop) : { removed: [], updated: [] };
-      if (put.length) await this.store.putItems(ws, board, put);
-      const restored = new Set(put.map((i) => i.id));
-      const freed = updated.filter((a) => !restored.has(a.id));
-      if (put.length || removed.length) this.emit({ ...base, type: 'items', items: [...put, ...freed], removed });
+      const removal = drop.length ? await this.store.removeItems(ws, board, drop) : { removed: [], updated: [] };
+      const good = this.store.validItems(put);
+      let failure: unknown;
+      let restored: BoardItem[] = [];
+      try {
+        if (good.length) await this.store.putItems(ws, board, good);
+        restored = good;
+      } catch (err) {
+        failure = err;
+      }
+      const ids = new Set(restored.map((i) => i.id));
+      const freed = removal.updated.filter((a) => !ids.has(a.id));
+      // Always tell the UI what changed on disk, even if the restore failed.
+      if (restored.length || freed.length || removal.removed.length) this.emit({ ...base, type: 'items', items: [...restored, ...freed], removed: removal.removed });
+      if (failure) throw failure;
     }
     await this.setRun(ws, board, planId, (r) => {
       r.steps[stepId] = { status: 'todo' };

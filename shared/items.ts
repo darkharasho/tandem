@@ -168,3 +168,6 @@ export function mergeItemReply(list: BoardItem[], reply: BoardItem[], stale: (id
     return stale(i.id) ? { ...i, updatedAt: r.updatedAt } : r;
   });
 }
+
+/** The most items one board holds. */
+export const MAX_ITEMS = 500;

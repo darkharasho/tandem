@@ -47,7 +47,7 @@ import {
   type VersionInfo,
   type VersionOrigin,
 } from '../../shared/types';
-import { ITEM_MIN, MAX_ITEM_TEXT, STICKY_MIN, boxOf, freeEnds, isFramed } from '../../shared/items';
+import { ITEM_MIN, MAX_ITEMS, MAX_ITEM_TEXT, STICKY_MIN, boxOf, freeEnds, isFramed } from '../../shared/items';
 import { cleanLayout, type DiagramLayout } from '../../shared/diagram';
 import { cleanRun, newRun, parsePlan, serializePlan } from '../../shared/plan';
 import type { PlanDoc, PlanRun } from '../../shared/types';
@@ -130,7 +130,6 @@ function clip(v: unknown, max: number): string | undefined {
   return t ? t.slice(0, max) : undefined;
 }
 
-const MAX_ITEMS = 500;
 
 function cleanItemText(v: unknown): string {
   if (v === undefined) return '';
@@ -805,6 +804,18 @@ export class WorkspaceStore {
   }
 
   /** Upserts whole items verbatim (validated). Used to restore items on undo. */
+  /** The items putItems would accept, dropping malformed ones (for restoring stored undo data). */
+  validItems(items: BoardItem[]): BoardItem[] {
+    return items.filter((i) => {
+      try {
+        cleanWholeItem(i);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  }
+
   async putItems(wsId: string, boardId: string, items: BoardItem[]): Promise<void> {
     if (!Array.isArray(items)) throw new StoreError('invalid_input', 'Items must be a list');
     const clean = items.map(cleanWholeItem);

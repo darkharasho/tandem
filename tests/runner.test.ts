@@ -261,6 +261,51 @@ describe('plans', () => {
     expect((await store.getBoard(ws, board)).items).toEqual([]);
   });
 
+  it('undo restores a step-deleted sticky along with its arrow', async () => {
+    const { plan } = await setup();
+    const sticky = await store.createItem(ws, board, { type: 'sticky', text: 's', frame }, 'you');
+    const arrow = await store.createItem(ws, board, { type: 'arrow', from: { id: sticky.id }, to: { x: 500, y: 500 } }, 'you');
+    const r = runner(fake([init('s1'), () => store.removeItems(ws, board, [sticky.id]), text('Done.'), ok]));
+    await r.runPlan(ws, board, plan.id);
+    await idle();
+    expect((await store.getBoard(ws, board)).items.map((i) => i.id)).toEqual([arrow.id]);
+    await r.undoStep(ws, board, plan.id, 's1');
+    const items = (await store.getBoard(ws, board)).items;
+    expect(items.map((i) => i.id).sort()).toEqual([sticky.id, arrow.id].sort());
+    expect(items.find((i) => i.id === arrow.id)).toMatchObject({ from: { id: sticky.id } });
+  });
+
+  it('undo skips malformed stored items, restoring the rest and emitting once', async () => {
+    const { plan } = await setup();
+    const keep = await store.createItem(ws, board, { type: 'sticky', text: 'keep', frame }, 'you');
+    let aiId = '';
+    const r = runner(
+      fake([
+        init('s1'),
+        async () => {
+          aiId = (await store.createItem(ws, board, { type: 'sticky', text: 'ai', frame }, 'ai')).id;
+          await store.updateItems(ws, board, { [keep.id]: { done: true } });
+        },
+        text('Done.'),
+        ok,
+      ]),
+    );
+    await r.runPlan(ws, board, plan.id);
+    await idle();
+    await store.updatePlanRun(ws, board, plan.id, (run) => {
+      const ch = run.steps.s1.itemChanges!;
+      run.steps.s1.itemChanges = [{ id: 'bad', before: { ...keep, id: 'bad', by: 'robot' } as never }, ...ch];
+      return run;
+    });
+    events.length = 0;
+    await expect(r.undoStep(ws, board, plan.id, 's1')).resolves.toBeUndefined();
+    const items = (await store.getBoard(ws, board)).items;
+    expect(items.map((i) => i.id)).toEqual([keep.id]);
+    expect(items[0].done).toBeUndefined();
+    expect(events.filter((e) => e.type === 'items')).toHaveLength(1);
+    expect(events.find((e) => e.type === 'items')).toMatchObject({ removed: [aiId] });
+  });
+
   it('pauses after the current step, and keeps chat waiting meanwhile', async () => {
     const { plan } = await setup();
     const r = runner(fake([init('s1'), text('One.'), ok], [text('Two.'), ok]));
