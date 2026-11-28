@@ -1,7 +1,7 @@
 // Pure helpers for board items (stickies, shapes, arrows). All frames are
 // top-left {x, y, w, h} in world coordinates.
 
-import type { ArrowEnd, BoardItem, Frame, ItemChange, ShapeItem, StickyItem } from './types';
+import type { ArrowEnd, ArrowItem, BoardItem, Frame, ItemChange, ShapeItem, StickyItem } from './types';
 
 /** Smallest sticky, and smallest shape. */
 export const STICKY_MIN = { w: 120, h: 80 } as const;
@@ -52,6 +52,24 @@ export function arrowPoints(from: Pt & { box?: Frame }, to: Pt & { box?: Frame }
   const a = from.box ? sideMidpoint(from.box, to) : { x: from.x, y: from.y };
   const b = to.box ? sideMidpoint(to.box, from) : { x: to.x, y: to.y };
   return { a, b };
+}
+
+/**
+ * Frees arrow ends attached to `removedIds`: each becomes the (rounded) point it
+ * was drawn at. `lookup` must still see the removed boxes. Returns only the
+ * arrows it changed; arrows that are themselves removed are skipped.
+ */
+export function freeEnds(items: BoardItem[], removedIds: Set<string>, lookup: (id: string) => Frame | undefined): ArrowItem[] {
+  const attached = (e: ArrowEnd) => 'id' in e && removedIds.has(e.id);
+  const pt = (p: Pt) => ({ x: Math.round(p.x), y: Math.round(p.y) });
+  const out: ArrowItem[] = [];
+  for (const it of items) {
+    if (it.type !== 'arrow' || removedIds.has(it.id)) continue;
+    if (!attached(it.from) && !attached(it.to)) continue;
+    const { a, b } = arrowPoints(resolveEnd(it.from, lookup), resolveEnd(it.to, lookup));
+    out.push({ ...it, from: attached(it.from) ? pt(a) : it.from, to: attached(it.to) ? pt(b) : it.to });
+  }
+  return out;
 }
 
 function gap(a: Frame, b: Frame): number {

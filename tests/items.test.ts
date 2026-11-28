@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { arrowPoints, diffItems, mergeItemChanges, mergeItemReply, nearestTo, resolveEnd } from '../shared/items';
-import type { StickyItem } from '../shared/types';
+import { arrowPoints, diffItems, freeEnds, mergeItemChanges, mergeItemReply, nearestTo, resolveEnd } from '../shared/items';
+import type { ArrowItem, Frame, StickyItem } from '../shared/types';
 
 const sticky = (id: string, text = 'hi', updatedAt = 't1'): StickyItem => ({
   id, type: 'sticky', text, color: 'yellow', x: 0, y: 0, w: 200, h: 200, by: 'you', createdAt: 't0', updatedAt,
@@ -92,5 +92,36 @@ describe('mergeItemReply', () => {
   it('ignores reply items that are no longer on the board', () => {
     const out = mergeItemReply(local, [sticky('gone', 'x', 't2')], () => false);
     expect(out).toEqual(local);
+  });
+});
+
+describe('freeEnds', () => {
+  const arrow = (id: string, from: ArrowItem['from'], to: ArrowItem['to']): ArrowItem => ({
+    id, type: 'arrow', from, to, by: 'you', createdAt: 't0', updatedAt: 't1',
+  });
+  const boxes: Record<string, Frame> = {
+    a: { x: 0, y: 0, w: 100, h: 100 },
+    b: { x: 300, y: 0, w: 100, h: 100 },
+  };
+  const lookup = (id: string) => boxes[id];
+
+  it('turns an end attached to a removed id into the snapped point it was drawn at', () => {
+    const out = freeEnds([arrow('x', { id: 'a' }, { id: 'b' })], new Set(['b']), lookup);
+    expect(out).toEqual([arrow('x', { id: 'a' }, { x: 300, y: 50 })]);
+  });
+  it('returns only the arrows it changed', () => {
+    const items = [arrow('x', { id: 'a' }, { x: 900, y: 9 }), arrow('y', { id: 'a' }, { id: 'b' }), sticky('s')];
+    const out = freeEnds(items, new Set(['b']), lookup);
+    expect(out.map((i) => i.id)).toEqual(['y']);
+  });
+  it('frees both ends when both are removed', () => {
+    const out = freeEnds([arrow('x', { id: 'a' }, { id: 'b' })], new Set(['a', 'b']), lookup);
+    expect(out).toEqual([arrow('x', { x: 100, y: 50 }, { x: 300, y: 50 })]);
+  });
+  it('skips arrows that are themselves removed, and rounds', () => {
+    const odd = { a: { x: 0.4, y: 0, w: 100, h: 100.6 } } as Record<string, Frame>;
+    const items = [arrow('x', { id: 'a' }, { x: 500, y: 50 }), arrow('gone', { id: 'a' }, { x: 0, y: 0 })];
+    const out = freeEnds(items, new Set(['a', 'gone']), (id) => odd[id]);
+    expect(out).toEqual([arrow('x', { x: 100, y: 50 }, { x: 500, y: 50 })]);
   });
 });

@@ -42,6 +42,12 @@ interface Props {
   panAnywhere?: boolean;
   /** CSS cursor class for the idle canvas (e.g. a placing tool's crosshair). */
   cursorClass?: string;
+  /**
+   * While set (and not panning), a transparent overlay over everything, cards
+   * and iframes too, takes presses; e.g. the Arrow tool. preventDefault() to
+   * skip panning (the middle button still pans).
+   */
+  onCapturePointerDown?: (e: React.PointerEvent) => void;
   children?: ReactNode;
 }
 
@@ -58,8 +64,9 @@ const DOT_GAP = 24;
  *   drag empty canvas      → pan
  *   ⌘/ctrl 0, =, -         → reset / zoom in / zoom out
  */
-export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, controlRef, onBackgroundPointerDown, overlay, panAnywhere = false, cursorClass = 'cursor-default', children }: Props) {
+export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, controlRef, onBackgroundPointerDown, overlay, panAnywhere = false, cursorClass = 'cursor-default', onCapturePointerDown, children }: Props) {
   const ref = useRef<HTMLDivElement>(null);
+  const captureRef = useRef<HTMLDivElement>(null);
   const [vp, setVp] = useState<Viewport>(initialViewport);
   const [panning, setPanning] = useState(false);
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
@@ -181,8 +188,10 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
     // Only the background pans; artifacts handle their own pointers.
     if (e.button !== 0 && e.button !== 1) return;
     // The pan-capture overlay sits over everything while panAnywhere is on.
-    if (!panAnywhere && e.target !== e.currentTarget) return;
-    if (!panAnywhere) {
+    const captured = !panAnywhere && !!captureRef.current && e.target === captureRef.current;
+    if (captured && e.defaultPrevented) return;
+    if (!panAnywhere && !captured && e.target !== e.currentTarget) return;
+    if (!panAnywhere && !captured) {
       onBackgroundPointerDown?.(e);
       if (e.defaultPrevented) return;
     }
@@ -231,6 +240,9 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
           <ZoomContext.Provider value={vp.zoom}>{children}</ZoomContext.Provider>
         </div>
         {panAnywhere && <div className="absolute inset-0 z-10" data-testid="pan-capture" />}
+        {!panAnywhere && onCapturePointerDown && (
+          <div ref={captureRef} className="absolute inset-0 z-10" onPointerDown={onCapturePointerDown} data-testid="tool-capture" />
+        )}
       </div>
 
       <ZoomContext.Provider value={vp.zoom}>{overlay}</ZoomContext.Provider>

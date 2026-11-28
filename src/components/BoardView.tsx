@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Artifact, Board, BoardItem, Frame, ItemPatch, Viewport } from '../../shared/types';
-import { isFramed, ITEM_MIN, mergeItemReply, STICKY_MIN } from '../../shared/items';
+import type { ArrowEnd, Artifact, Board, BoardItem, Frame, ItemPatch, Viewport } from '../../shared/types';
+import { boxOf, freeEnds, isFramed, ITEM_MIN, mergeItemReply, STICKY_MIN } from '../../shared/items';
 import { wheelZoomFactor } from '../lib/viewport';
 import { fitFrame, growFrame, moveFrames, placeNew, pressSelection, raiseOrder, resizeFrame, zIndexOf, type Edge } from '../lib/frames';
 import type { Sample } from '../lib/samples';
@@ -8,6 +8,7 @@ import { ArtifactCard, CHROME_H, type FitMode, type FitRequest } from './artifac
 import type { CanvasWheel } from './artifacts/HtmlArtifact';
 import { BoardCanvas, useCanvasZoom, type CanvasControls } from './BoardCanvas';
 import { ItemLayer } from './items/ItemLayer';
+import type { ArrowEndName } from './items/ArrowLayer';
 import { Toolbar } from './Toolbar';
 import { isPanning, spacePans, toolForKey, tools, useTool } from '../lib/toolStore';
 import { notes, useNotes } from '../lib/notesStore';
@@ -17,6 +18,28 @@ const DRAG_SLOP = 3;
 const ORDER_SAVE_MS = 400;
 const STICKY_SIZE = { w: 200, h: 200 };
 const SHAPE_SIZE = { w: 160, h: 100 };
+/** A shorter arrow drag (world px) is a click, and cancels. */
+const ARROW_MIN = 8;
+
+type Pt = { x: number; y: number };
+/** The topmost card or framed item under a world point. */
+type HitTarget = (p: Pt) => string | undefined;
+
+/** An arrow end at `p`: attached to `hit` if there is one (and it isn't `other`, the arrow's other end), else free. */
+function endAt(p: Pt, hit: string | undefined, other?: ArrowEnd): ArrowEnd {
+  if (hit && !(other && 'id' in other && other.id === hit)) return { id: hit };
+  return { x: Math.round(p.x), y: Math.round(p.y) };
+}
+
+/** The board after removing `ids`: arrows attached to them keep a free end where they were drawn. */
+function withoutIds(b: Board, ids: Set<string>): Board {
+  const freed = freeEnds(b.items, ids, (id) => boxOf(id, b.artifacts, b.items));
+  return {
+    ...b,
+    artifacts: b.artifacts.filter((a) => !ids.has(a.id)),
+    items: mergeItems(b.items.filter((i) => !ids.has(i.id)), freed),
+  };
+}
 
 /** Swaps in the given items by id; with `add`, ones not on the list are appended. */
 function mergeItems(list: BoardItem[], updates: BoardItem[], add = false): BoardItem[] {
@@ -68,6 +91,9 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
   const [editingId, setEditingId] = useState<string | null>(null);
   // The box being dragged out with the Shape tool, in world coordinates.
   const [drawing, setDrawing] = useState<Frame | null>(null);
+  // The arrow being drawn with the Arrow tool.
+  const [arrowDraft, setArrowDraft] = useState<{ from: ArrowEnd; to: ArrowEnd } | null>(null);
+  const arrowing = useRef(false);
   useEffect(() => {
     if (editingId && !selection.includes(editingId)) setEditingId(null);
   }, [editingId, selection]);
@@ -96,7 +122,8 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
           requestFit(e.artifact.id, 'grow');
         } else if (e.type === 'removed') {
           const gone = new Set(e.ids);
-          onBoardChange((b) => ({ ...b, artifacts: b.artifacts.filter((a) => !gone.has(a.id)) }));
+          // The store frees attached arrow ends on disk too; this is the same computation.
+          onBoardChange((b) => withoutIds(b, gone));
           setSelection((sel) => sel.filter((id) => !gone.has(id)));
           notes.removeForArtifacts(`${workspaceId}/${board.id}`, e.ids);
         } else if (e.type === 'note') {
@@ -207,6 +234,78 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
     window.addEventListener('pointercancel', cancel);
   };
 
+  /** The topmost (by the shared order) card or sticky/shape containing a world point. */
+  const hitTarget = useCallback<HitTarget>((p) => {
+    const b = boardRef.current;
+    const frames = new Map<string, Frame>();
+    for (const a of b.artifacts) frames.set(a.id, a);
+    for (const i of b.items) if (isFramed(i)) frames.set(i.id, i);
+    const order = raiseOrder(b.order ?? [], allIds(b), []);
+    for (let k = order.length - 1; k >= 0; k--) {
+      const f = frames.get(order[k]);
+      if (f && p.x >= f.x && p.x <= f.x + f.w && p.y >= f.y && p.y <= f.y + f.h) return order[k];
+    }
+    return undefined;
+  }, []);
+
+  const placeArrow = async (from: ArrowEnd, to: ArrowEnd) => {
+    try {
+      const a = await api.items.create(workspaceId, board.id, { type: 'arrow', from, to });
+      onBoardChange((b) => (b.items.some((i) => i.id === a.id) ? b : { ...b, items: [...b.items, a] }));
+      setSelection([a.id]);
+    } catch (err) {
+      onError(err);
+    }
+  };
+
+  /**
+   * Press with the Arrow tool, anywhere (it comes from the capture overlay, so
+   * over cards and iframes too): the start end is the card or item under it, or
+   * a free point. Drag shows a preview; release ends on whatever is under the
+   * pointer. A short drag or Esc cancels. The tool goes back to Select.
+   */
+  const startArrow = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault(); // draw, don't pan
+    const toWorld = (cx: number, cy: number) => controls.current?.clientToWorld(cx, cy);
+    const p0 = toWorld(e.clientX, e.clientY);
+    if (!p0 || arrowing.current) return;
+    arrowing.current = true;
+    setSelection([]);
+    const from = endAt(p0, hitTarget(p0));
+    const at = (ev: PointerEvent) => toWorld(ev.clientX, ev.clientY) ?? p0;
+    const move = (ev: PointerEvent) => {
+      const p = at(ev);
+      setArrowDraft({ from, to: endAt(p, hitTarget(p), from) });
+    };
+    const finish = (ev: PointerEvent | null) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('keydown', key, true);
+      arrowing.current = false;
+      setArrowDraft(null);
+      tools.set('select');
+      if (!ev) return;
+      const p1 = at(ev);
+      if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < ARROW_MIN) return;
+      const to = endAt(p1, hitTarget(p1), from);
+      void placeArrow(from, to);
+    };
+    const up = (ev: PointerEvent) => finish(ev);
+    const cancel = () => finish(null);
+    const key = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      finish(null);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('keydown', key, true);
+  };
+
   /** Removes artifacts (to .trash) and items in one go; arrows left dangling come back with free ends. */
   const remove = useCallback(
     (ids: string[]) => {
@@ -215,11 +314,8 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
       const artifactIds = ids.filter((id) => !itemIds.has(id));
       const removedItems = ids.filter((id) => itemIds.has(id));
       const doomed = new Set(ids);
-      onBoardChange((b) => ({
-        ...b,
-        artifacts: b.artifacts.filter((a) => !doomed.has(a.id)),
-        items: b.items.filter((i) => !doomed.has(i.id)),
-      }));
+      // Freed at once here; api.artifacts.remove frees them on disk but returns nothing.
+      onBoardChange((b) => withoutIds(b, doomed));
       setSelection((sel) => sel.filter((id) => !doomed.has(id)));
       if (artifactIds.length) {
         notes.removeForArtifacts(`${workspaceId}/${board.id}`, artifactIds);
@@ -313,6 +409,7 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
       panAnywhere={panning}
       cursorClass={tool === 'sticky' || tool === 'shape' || tool === 'arrow' ? 'cursor-crosshair' : 'cursor-default'}
       controlRef={controls}
+      onCapturePointerDown={tool === 'arrow' ? startArrow : undefined}
       onBackgroundPointerDown={(e) => {
         setSelection([]);
         const s = notes.get();
@@ -364,6 +461,8 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
         fits={fits}
         editingId={editingId}
         setEditingId={setEditingId}
+        hitTarget={hitTarget}
+        arrowDraft={arrowDraft}
       />
     </BoardCanvas>
   );
@@ -381,6 +480,8 @@ interface LayerProps {
   fits: Record<string, FitRequest>;
   editingId: string | null;
   setEditingId: (id: string | null) => void;
+  hitTarget: HitTarget;
+  arrowDraft: { from: ArrowEnd; to: ArrowEnd } | null;
 }
 
 /**
@@ -409,10 +510,12 @@ function useOrderSaver(workspaceId: string, boardId: string, onError: (err: unkn
 }
 
 /** Artifacts and items share one selection, drag loop and saved stacking order. */
-function BoardLayer({ workspaceId, board, selection, setSelection, onBoardChange, onRemove, onError, controls, fits, editingId, setEditingId }: LayerProps) {
+function BoardLayer(props: LayerProps) {
+  const { workspaceId, board, selection, setSelection, onBoardChange, onRemove, onError, controls, fits, editingId, setEditingId, hitTarget } = props;
   const zoom = useCanvasZoom();
   const placing = useNotes((s) => s.placing);
   const [live, setLive] = useState<Record<string, Frame> | null>(null);
+  const [endDrag, setEndDrag] = useState<{ id: string; end: ArrowEndName; value: ArrowEnd } | null>(null);
   const [interacting, setInteracting] = useState(false);
   const saveOrder = useOrderSaver(workspaceId, board.id, onError);
 
@@ -493,10 +596,10 @@ function BoardLayer({ workspaceId, board, selection, setSelection, onBoardChange
     [onBoardChange, sendItemPatches],
   );
 
-  /** Double-click (or a new sticky or shape) opens its text; not while picking a note spot. */
+  /** Double-click (or a new sticky or shape) opens its text, or an arrow's label; not while picking a note spot. */
   const onEditingChange = useCallback(
     (id: string | null) => {
-      if (id && (notes.get().placing || cur.current.board.items.find((i) => i.id === id)?.type === 'arrow')) return;
+      if (id && notes.get().placing) return;
       setEditingId(id);
     },
     [setEditingId],
@@ -596,6 +699,74 @@ function BoardLayer({ workspaceId, board, selection, setSelection, onBoardChange
     [gesture],
   );
 
+  /** Pressing an arrow selects it (shift toggles). Arrows don't move on their own; their ends do. */
+  const onArrowPointerDown = useCallback(
+    (e: React.PointerEvent, id: string) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      if (notes.get().placing) return;
+      select(id, e.shiftKey);
+    },
+    [select],
+  );
+
+  /** Dragging a selected arrow's end handle; on release it attaches to whatever is under it, or stays free. Esc cancels. */
+  const onArrowEndPointerDown = useCallback(
+    (e: React.PointerEvent, id: string, end: ArrowEndName) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (notes.get().placing) return;
+      const arrow = cur.current.board.items.find((i) => i.id === id);
+      if (!arrow || arrow.type !== 'arrow') return;
+      const other = end === 'from' ? arrow.to : arrow.from;
+      const sx = e.clientX;
+      const sy = e.clientY;
+      let moved = false;
+      const endFor = (ev: PointerEvent) => {
+        const p = controls.current?.clientToWorld(ev.clientX, ev.clientY) ?? { x: 0, y: 0 };
+        return endAt(p, hitTarget(p), other);
+      };
+      const move = (ev: PointerEvent) => {
+        if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) < DRAG_SLOP) return;
+        if (!moved) setInteracting(true);
+        moved = true;
+        setEndDrag({ id, end, value: endFor(ev) });
+      };
+      const finish = (ev: PointerEvent | null) => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', cancel);
+        window.removeEventListener('keydown', key, true);
+        setInteracting(false);
+        setEndDrag(null);
+        if (ev && moved) onItemChange(id, { [end]: endFor(ev) });
+      };
+      const up = (ev: PointerEvent) => finish(ev);
+      const cancel = () => finish(null);
+      const key = (ev: KeyboardEvent) => {
+        if (ev.key !== 'Escape') return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        finish(null);
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', cancel);
+      window.addEventListener('keydown', key, true);
+    },
+    [controls, hitTarget, onItemChange],
+  );
+
+  // Arrow ends follow live frames during drags.
+  const boxes = useMemo(() => {
+    const m = new Map<string, Frame>();
+    for (const a of board.artifacts) m.set(a.id, a);
+    for (const i of board.items) if (isFramed(i)) m.set(i.id, i);
+    return m;
+  }, [board.artifacts, board.items]);
+  const lookup = useCallback((id: string) => live?.[id] ?? boxes.get(id), [live, boxes]);
+
   const onRename = useCallback(
     (id: string, title: string) => {
       api.artifacts
@@ -675,6 +846,11 @@ function BoardLayer({ workspaceId, board, selection, setSelection, onBoardChange
         onChange={onItemChange}
         editingId={editingId}
         onEditingChange={onEditingChange}
+        lookup={lookup}
+        arrowDraft={props.arrowDraft}
+        arrowEndDrag={endDrag}
+        onArrowPointerDown={onArrowPointerDown}
+        onArrowEndPointerDown={onArrowEndPointerDown}
       />
     </>
   );

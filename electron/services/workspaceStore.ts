@@ -47,7 +47,7 @@ import {
   type VersionInfo,
   type VersionOrigin,
 } from '../../shared/types';
-import { ITEM_MIN, MAX_ITEM_TEXT, STICKY_MIN, arrowPoints, boxOf, isFramed, resolveEnd } from '../../shared/items';
+import { ITEM_MIN, MAX_ITEM_TEXT, STICKY_MIN, boxOf, freeEnds, isFramed } from '../../shared/items';
 import { cleanLayout, type DiagramLayout } from '../../shared/diagram';
 import { cleanRun, newRun, parsePlan, serializePlan } from '../../shared/plan';
 import type { PlanDoc, PlanRun } from '../../shared/types';
@@ -724,16 +724,7 @@ export class WorkspaceStore {
   /** Replaces arrow ends attached to `doomed` ids with the points they were drawn at. Call before removal. */
   private freeArrowEnds(board: Board, doomed: Set<string>, at: string): ArrowItem[] {
     const lookup = (id: string) => boxOf(id, board.artifacts, board.items);
-    const freed: ArrowItem[] = [];
-    for (const it of board.items) {
-      if (it.type !== 'arrow' || doomed.has(it.id)) continue;
-      const attached = (e: ArrowEnd) => 'id' in e && doomed.has(e.id);
-      if (!attached(it.from) && !attached(it.to)) continue;
-      const { a, b } = arrowPoints(resolveEnd(it.from, lookup), resolveEnd(it.to, lookup));
-      const pt = (p: { x: number; y: number }) => ({ x: Math.round(p.x), y: Math.round(p.y) });
-      freed.push({ ...it, from: attached(it.from) ? pt(a) : it.from, to: attached(it.to) ? pt(b) : it.to, updatedAt: at });
-    }
-    return freed;
+    return freeEnds(board.items, doomed, lookup).map((a) => ({ ...a, updatedAt: at }));
   }
 
   async createItem(wsId: string, boardId: string, input: NewItem, by: ItemAuthor = 'you'): Promise<BoardItem> {
