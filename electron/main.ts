@@ -12,8 +12,8 @@ const workspaceRoot = process.env.TANDEM_WORKSPACES || path.join(app.getPath('do
 const store = new WorkspaceStore(workspaceRoot);
 
 // Surface: dark chrome matching the renderer's --surface-0.
-const CHROME_BG = '#0b0d10';
-const CHROME_FG = '#c4cad3';
+const CHROME_BG = '#181c23';
+const CHROME_FG = '#c9d0da';
 
 let mainWindow: BrowserWindow | null = null;
 

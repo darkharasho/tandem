@@ -1,20 +1,20 @@
 @import 'tailwindcss';
 
-/* Tokens ported from Sai's globals.css: same surface ladder, borders, gold
-   accent and type scale, so the two apps read as siblings. */
+/* Structure and gold accent come from Sai's globals.css so the two apps read
+   as siblings; the surfaces are lifted to a lighter blue-gray. */
 :root {
-  --surface-0: #090c0e; /* window chrome */
-  --surface-1: #0f1318; /* panels */
-  --surface-2: #161b22; /* cards, inputs */
-  --surface-3: #1d2430; /* menus, popovers */
-  --surface-4: #252d3a; /* hover, selected */
+  --surface-0: #181c23; /* window chrome */
+  --surface-1: #1d222a; /* panels */
+  --surface-2: #242a34; /* cards, inputs */
+  --surface-3: #2b323e; /* menus, popovers */
+  --surface-4: #353d4b; /* hover, selected */
 
-  --canvas-bg: #0b0e12;
-  --canvas-dot: #1f2731;
+  --canvas-bg: #1a1f27;
+  --canvas-dot: #313946;
 
-  --border-hairline: #161f28;
-  --border-subtle: #1e2a38;
-  --border-strong: #2e3d4e;
+  --border-hairline: #262c36;
+  --border-subtle: #2e3644;
+  --border-strong: #435064;
 
   --accent: #d4a017;
   --accent-hover: #f0b820;
@@ -22,9 +22,9 @@
   --accent-dim: rgba(212, 160, 23, 0.12);
   --accent-rgb: 212, 160, 23;
 
-  --text: #bec6d0;
-  --text-secondary: #8a97a8;
-  --text-muted: #4d5d6d;
+  --text: #c9d0da;
+  --text-secondary: #98a4b5;
+  --text-muted: #6a7789;
 
   --red: #d45c3c;
   --green: #2ea87e;
