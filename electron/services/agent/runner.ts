@@ -8,6 +8,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { AgentEvent, Artifact, ConversationMessage, PlanDoc, PlanRun, PlanStep, StepChange, StepRun } from '../../../shared/types';
+import { diffItems, mergeItemChanges } from '../../../shared/items';
 import { firstSentence, mergeChanges, nextStep, progress, stepRun } from '../../../shared/plan';
 import type { WorkspaceStore } from '../workspaceStore';
 import { CanvasTools, describeNote } from './canvasTools';
@@ -320,6 +321,18 @@ export class AgentRunner {
         this.emit({ ...base, type: 'artifact', op: 'updated', artifact: a });
       }
     }
+    const itemChanges = [...(stepRun(run, stepId).itemChanges ?? [])].reverse();
+    if (itemChanges.length) {
+      const present = new Set((await this.store.getBoard(ws, board)).items.map((i) => i.id));
+      const drop = itemChanges.filter((c) => c.before === null && present.has(c.id)).map((c) => c.id);
+      // Framed items first, so arrows restored after them find their ends.
+      const put = itemChanges.flatMap((c) => (c.before ? [c.before] : [])).sort((a, b) => Number(a.type === 'arrow') - Number(b.type === 'arrow'));
+      const { removed, updated } = drop.length ? await this.store.removeItems(ws, board, drop) : { removed: [], updated: [] };
+      if (put.length) await this.store.putItems(ws, board, put);
+      const restored = new Set(put.map((i) => i.id));
+      const freed = updated.filter((a) => !restored.has(a.id));
+      if (put.length || removed.length) this.emit({ ...base, type: 'items', items: [...put, ...freed], removed });
+    }
     await this.setRun(ws, board, planId, (r) => {
       r.steps[stepId] = { status: 'todo' };
       return { ...r, state: r.state === 'done' ? 'paused' : r.state };
@@ -357,7 +370,9 @@ export class AgentRunner {
       r.steps[step.id] = { ...stepRun(r, step.id), status: 'running' };
       return r;
     });
-    const before = new Map((await this.store.getBoard(ws, board)).artifacts.map((a) => [a.id, a.version]));
+    const boardBefore = await this.store.getBoard(ws, board);
+    const before = new Map(boardBefore.artifacts.map((a) => [a.id, a.version]));
+    const itemsBefore = boardBefore.items;
 
     const user: ConversationMessage = {
       id: crypto.randomUUID(),
@@ -371,14 +386,17 @@ export class AgentRunner {
     this.emit({ workspaceId: ws, boardId: board, type: 'start', user, assistantId });
     const result = await this.turn(ws, board, run, conv.sessionId, conv.messages.slice(0, -1), user, assistantId, planStepPrompt(plan, doc, pr, step, n));
 
-    const changes: StepChange[] = (await this.store.getBoard(ws, board)).artifacts
+    const boardAfter = await this.store.getBoard(ws, board);
+    const itemChanges = diffItems(itemsBefore, boardAfter.items);
+    const changes: StepChange[] = boardAfter.artifacts
       .filter((a) => a.id !== plan.id && a.version !== before.get(a.id))
       .map((a) => ({ artifactId: a.id, title: a.title, from: before.get(a.id) ?? 0, to: a.version }));
     let status: StepRun['status'] = 'todo';
     await this.setRun(ws, board, plan.id, (r) => {
       const cur = stepRun(r, step.id);
       const merged = mergeChanges(cur.changes, changes);
-      let next: StepRun = { ...cur, ...(merged.length ? { changes: merged } : {}) };
+      const mergedItems = mergeItemChanges(cur.itemChanges, itemChanges);
+      let next: StepRun = { ...cur, ...(merged.length ? { changes: merged } : {}), ...(mergedItems.length ? { itemChanges: mergedItems } : {}) };
       // The model normally records the outcome itself (update_plan_step); fill in when it didn't.
       if (cur.status === 'running') {
         if (result.stopped) next = { ...next, status: 'todo' };

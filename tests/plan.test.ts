@@ -52,6 +52,19 @@ describe('plan runs', () => {
     expect(r).toEqual({ state: 'draft', pausing: true, steps: { ok: { status: 'done', summary: 'hi', changes: [{ artifactId: 'x', title: '', from: 1, to: 2 }] } } });
   });
 
+  it('keeps valid item changes and drops malformed ones', () => {
+    const sticky = { id: 'a', type: 'sticky', text: 'x' };
+    const r = cleanRun({
+      steps: {
+        s1: {
+          status: 'done',
+          itemChanges: [{ id: 'n', before: null }, { id: 'a', before: sticky }, { id: 'b', before: { id: 'b', type: 'weird' } }, { id: 'c', before: { id: 'other', type: 'sticky' } }, { id: 5, before: null }, { id: 'd' }, null],
+        },
+      },
+    });
+    expect(r.steps.s1.itemChanges).toEqual([{ id: 'n', before: null }, { id: 'a', before: sticky }]);
+  });
+
   it('takes a first sentence for summaries', () => {
     expect(firstSentence('Added the form. It validates too.')).toBe('Added the form.');
     expect(firstSentence('no stop here')).toBe('no stop here');

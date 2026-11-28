@@ -1,6 +1,6 @@
 // Pure helpers for plan artifacts, shared by the main process, renderer and tests.
 
-import type { PlanDoc, PlanRun, PlanStep, StepChange, StepRun, StepStatus } from './types';
+import type { ItemChange, PlanDoc, PlanRun, PlanStep, StepChange, StepRun, StepStatus } from './types';
 
 export const MAX_STEPS = 40;
 const MAX_TITLE = 200;
@@ -95,6 +95,19 @@ export function mergeChanges(prev: StepChange[] | undefined, next: StepChange[])
   return [...by.values()];
 }
 
+const MAX_ITEM_CHANGES = 200;
+const ITEM_TYPES = ['sticky', 'shape', 'arrow'];
+
+function validItemChange(c: unknown): c is ItemChange {
+  if (!c || typeof c !== 'object') return false;
+  const { id, before } = c as { id?: unknown; before?: unknown };
+  if (typeof id !== 'string') return false;
+  if (before === null) return true;
+  if (!before || typeof before !== 'object') return false;
+  const b = before as { id?: unknown; type?: unknown };
+  return b.id === id && typeof b.type === 'string' && ITEM_TYPES.includes(b.type);
+}
+
 /** Keeps a run well-formed (it round-trips through board.json and IPC). */
 export function cleanRun(r: unknown): PlanRun {
   const run = (r && typeof r === 'object' ? r : {}) as Partial<PlanRun>;
@@ -110,6 +123,10 @@ export function cleanRun(r: unknown): PlanRun {
         .filter((c) => c && typeof c.artifactId === 'string' && Number.isInteger(c.from) && Number.isInteger(c.to) && c.from >= 0 && c.to >= 1)
         .slice(0, 50)
         .map((c) => ({ artifactId: c.artifactId, title: text(c.title, 120), from: c.from, to: c.to }));
+    }
+    if (Array.isArray(s.itemChanges)) {
+      const kept = s.itemChanges.filter(validItemChange).slice(0, MAX_ITEM_CHANGES);
+      if (kept.length) out.itemChanges = kept;
     }
     if (typeof s.finishedAt === 'string') out.finishedAt = s.finishedAt;
     steps[id] = out;

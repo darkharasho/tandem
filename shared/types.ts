@@ -248,6 +248,8 @@ export interface StepRun {
   /** What the AI did (or why it failed), shown under the step. */
   summary?: string;
   changes?: StepChange[];
+  /** Board items the step added, changed or removed, for undo. */
+  itemChanges?: ItemChange[];
   finishedAt?: string;
 }
 

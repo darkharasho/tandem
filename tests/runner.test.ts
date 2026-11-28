@@ -218,6 +218,49 @@ describe('plans', () => {
     expect(undone.run).toMatchObject({ state: 'paused', steps: { s1: { status: 'todo' }, s2: { status: 'todo' } } });
   });
 
+  it('undoing a step puts back the items it added and changed', async () => {
+    const { plan } = await setup();
+    const mine = await store.createItem(ws, board, { type: 'sticky', text: 'mine', frame }, 'you');
+    let aiId = '';
+    const r = runner(
+      fake([
+        init('s1'),
+        async () => {
+          aiId = (await store.createItem(ws, board, { type: 'sticky', text: 'ai', frame: { ...frame, x: 400 } }, 'ai')).id;
+          await store.updateItems(ws, board, { [mine.id]: { done: true, resolution: 'ok' } });
+        },
+        text('Done.'),
+        ok,
+      ]),
+    );
+    await r.runPlan(ws, board, plan.id);
+    await idle();
+    const { run } = await store.readPlan(ws, board, plan.id);
+    expect(run.steps.s1.itemChanges).toEqual([
+      { id: mine.id, before: expect.objectContaining({ id: mine.id, text: 'mine' }) },
+      { id: aiId, before: null },
+    ]);
+    expect(run.steps.s1.itemChanges![0].before).not.toHaveProperty('done');
+
+    events.length = 0;
+    await r.undoStep(ws, board, plan.id, 's1');
+    const items = (await store.getBoard(ws, board)).items;
+    expect(items.map((i) => i.id)).toEqual([mine.id]);
+    expect(items[0].done).toBeUndefined();
+    expect(events).toContainEqual(expect.objectContaining({ type: 'items', removed: [aiId], items: [expect.objectContaining({ id: mine.id })] }));
+  });
+
+  it('undo skips an item the user already deleted', async () => {
+    const { plan } = await setup();
+    let aiId = '';
+    const r = runner(fake([init('s1'), async () => void (aiId = (await store.createItem(ws, board, { type: 'sticky', text: 'ai', frame }, 'ai')).id), text('Done.'), ok]));
+    await r.runPlan(ws, board, plan.id);
+    await idle();
+    await store.removeItems(ws, board, [aiId]);
+    await expect(r.undoStep(ws, board, plan.id, 's1')).resolves.toBeUndefined();
+    expect((await store.getBoard(ws, board)).items).toEqual([]);
+  });
+
   it('pauses after the current step, and keeps chat waiting meanwhile', async () => {
     const { plan } = await setup();
     const r = runner(fake([init('s1'), text('One.'), ok], [text('Two.'), ok]));
