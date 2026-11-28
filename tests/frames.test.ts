@@ -11,6 +11,7 @@ import {
   pressSelection,
   raiseOrder,
   resizeFrame,
+  zIndexMap,
   zIndexOf,
 } from '../src/lib/frames';
 
@@ -45,6 +46,8 @@ describe('frames', () => {
     expect(zIndexOf(['a', 'b'], 'a')).toBe(1);
     expect(zIndexOf(['a', 'b'], 'b')).toBe(2);
     expect(zIndexOf(['a', 'b'], 'z')).toBe(3);
+    const z = zIndexMap(['a', 'b', 'a']);
+    expect([z('a'), z('b'), z('z')]).toEqual([1, 2, 4]);
   });
 
   it('fits to content plus header', () => {

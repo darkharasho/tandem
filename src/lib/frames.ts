@@ -44,10 +44,21 @@ export function raiseOrder(order: string[], allIds: string[], raised: string[]):
   return [...base.filter((id) => !top.has(id)), ...base.filter((id) => top.has(id))];
 }
 
+/**
+ * Looks up 1-based positions on the stack in O(1); build it once per order.
+ * Unknown ids sit on top of everything (and among themselves, in DOM order).
+ */
+export function zIndexMap(order: string[]): (id: string) => number {
+  const at = new Map<string, number>();
+  order.forEach((id, i) => {
+    if (!at.has(id)) at.set(id, i + 1);
+  });
+  return (id) => at.get(id) ?? order.length + 1;
+}
+
 /** 1-based position on the stack; unknown ids sit on top of everything. */
 export function zIndexOf(order: string[], id: string): number {
-  const i = order.indexOf(id);
-  return i === -1 ? order.length + 1 : i + 1;
+  return zIndexMap(order)(id);
 }
 
 /** Sizes a card so its body fits the reported content size. */

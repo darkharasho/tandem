@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ArrowEnd, Artifact, Board, BoardItem, Frame, ItemPatch, Viewport } from '../../shared/types';
 import { arrowPoints, boxOf, freeEnds, isFramed, ITEM_MIN, mergeItemReply, resolveEnd, STICKY_MIN } from '../../shared/items';
 import { wheelZoomFactor } from '../lib/viewport';
-import { fitFrame, growFrame, moveFrames, placeNew, pressSelection, raiseOrder, resizeFrame, zIndexOf, type Edge } from '../lib/frames';
+import { fitFrame, growFrame, moveFrames, placeNew, pressSelection, raiseOrder, resizeFrame, zIndexMap, type Edge } from '../lib/frames';
 import type { Sample } from '../lib/samples';
 import { ArtifactCard, CHROME_H, type FitMode, type FitRequest } from './artifacts/ArtifactCard';
 import type { CanvasWheel } from './artifacts/HtmlArtifact';
@@ -112,6 +112,16 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
   // The agent edits the board from the main process; mirror its changes here.
   const boardRef = useRef(board);
   boardRef.current = board;
+  // Async replies (e.g. a created item) must not land after a switch to another board.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  /** True while this view still shows board `id`. */
+  const stillOn = (id: string) => mounted.current && boardRef.current.id === id;
   useEffect(
     () =>
       api.agent.onEvent((e) => {
@@ -180,12 +190,14 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
   const insert = async (s: Sample) => {
     const center = controls.current?.worldCenter() ?? { x: 0, y: 0 };
     try {
-      const a = await api.artifacts.create(workspaceId, board.id, {
+      const id = board.id;
+      const a = await api.artifacts.create(workspaceId, id, {
         kind: s.kind,
         title: s.title,
         source: s.source,
         frame: placeNew(center, s.size, board.artifacts.length),
       });
+      if (!stillOn(id)) return;
       onBoardChange((b) => ({ ...b, artifacts: [...b.artifacts, a] }));
       requestFit(a.id, 'exact');
       setSelection([a.id]);
@@ -198,7 +210,9 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
   const placeSticky = async (at: { x: number; y: number }) => {
     tools.set('select');
     try {
-      const s = await api.items.create(workspaceId, board.id, { type: 'sticky', color: 'yellow', frame: placeNew(at, STICKY_SIZE, 0) });
+      const id = board.id;
+      const s = await api.items.create(workspaceId, id, { type: 'sticky', color: 'yellow', frame: placeNew(at, STICKY_SIZE, 0) });
+      if (!stillOn(id)) return;
       onBoardChange((b) => (b.items.some((i) => i.id === s.id) ? b : { ...b, items: [...b.items, s] }));
       setSelection([s.id]);
       setEditingId(s.id);
@@ -211,7 +225,9 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
   const placeShape = async (frame: Frame) => {
     tools.set('select');
     try {
-      const s = await api.items.create(workspaceId, board.id, { type: 'shape', shape: tools.get().shape, color: 'blue', frame });
+      const id = board.id;
+      const s = await api.items.create(workspaceId, id, { type: 'shape', shape: tools.get().shape, color: 'blue', frame });
+      if (!stillOn(id)) return;
       onBoardChange((b) => (b.items.some((i) => i.id === s.id) ? b : { ...b, items: [...b.items, s] }));
       setSelection([s.id]);
       setEditingId(s.id);
@@ -273,7 +289,9 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
 
   const placeArrow = async (from: ArrowEnd, to: ArrowEnd) => {
     try {
-      const a = await api.items.create(workspaceId, board.id, { type: 'arrow', from, to });
+      const id = board.id;
+      const a = await api.items.create(workspaceId, id, { type: 'arrow', from, to });
+      if (!stillOn(id)) return;
       onBoardChange((b) => (b.items.some((i) => i.id === a.id) ? b : { ...b, items: [...b.items, a] }));
       setSelection([a.id]);
     } catch (err) {
@@ -551,7 +569,7 @@ function BoardLayer(props: LayerProps) {
 
   // Every id gets a slot; ones the saved order doesn't know go on top in list order.
   const order = useMemo(() => raiseOrder(board.order ?? [], allIds(board), []), [board]);
-  const z = useCallback((id: string) => zIndexOf(order, id), [order]);
+  const z = useMemo(() => zIndexMap(order), [order]);
 
   const raise = useCallback(
     (ids: string[]) => {
