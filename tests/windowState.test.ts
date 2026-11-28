@@ -10,16 +10,24 @@ afterEach(() => tmp.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, for
 
 describe('window state', () => {
   it('opens tall and centred, roughly 16:9 on wide screens', () => {
-    expect(defaultBounds(area)).toEqual({ width: 2318, height: 1288, x: 121, y: 56 });
-    // The ultrawide this was tuned on: close to the hand-picked 2304×1284.
-    expect(defaultBounds({ x: 0, y: 0, width: 3440, height: 1396 })).toMatchObject({ width: 2311, height: 1284 });
+    expect(defaultBounds(area)).toEqual({ width: 2304, height: 1280, x: 128, y: 60 });
+    // The ultrawide this was tuned on (hand-picked 2304×1284).
+    expect(defaultBounds({ x: 0, y: 0, width: 3440, height: 1396 })).toMatchObject({ width: 2304, height: 1280 });
     // A normal 16:9 screen ends up nearly full-size.
-    expect(defaultBounds({ x: 0, y: 0, width: 1920, height: 1040 })).toMatchObject({ width: 1723, height: 957 });
+    expect(defaultBounds({ x: 0, y: 0, width: 1920, height: 1040 })).toMatchObject({ width: 1696, height: 944 });
   });
 
   it('respects the work-area offset and never exceeds it', () => {
     const small = { x: 100, y: 30, width: 800, height: 500 };
     expect(defaultBounds(small)).toEqual({ x: 100, y: 30, width: 800, height: 500 });
+  });
+
+  it('always lands on multiples of 16 when there is room', () => {
+    for (const [w, h] of [[2560, 1440], [1366, 768], [3840, 2160], [1512, 945]]) {
+      const b = defaultBounds({ x: 0, y: 0, width: w, height: h });
+      expect(b.width % 16, `${w}x${h}`).toBe(0);
+      expect(b.height % 16, `${w}x${h}`).toBe(0);
+    }
   });
 
   it('only restores bounds that are mostly on a display', () => {
