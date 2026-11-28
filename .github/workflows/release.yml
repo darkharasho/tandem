@@ -1,7 +1,9 @@
-name: Release
+name: Build Release Artifacts
 
-# Push a v* tag (matching package.json's version) to build, sign and publish.
-# See docs/RELEASING.md.
+# A v* tag (matching package.json's version) builds Linux, Windows and macOS and
+# publishes them to the GitHub release electron-updater reads. Release the way Sai
+# does: the /release skill writes the notes into a draft release first, then pushes
+# the tag. See docs/RELEASING.md.
 
 on:
   push:
@@ -16,20 +18,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # electron-builder names the release after package.json's version, so a tag that
-      # doesn't match would upload into a different release than the tag.
+      # electron-builder uploads to the release named after package.json's version, so
+      # a tag that doesn't match would publish into a different release than the tag.
       - name: Check the tag matches package.json
         run: |
-          tag="${GITHUB_REF#refs/tags/}"
           version="$(jq -r .version package.json)"
-          if [ "$tag" != "v$version" ]; then
-            echo "::error::Tag $tag doesn't match package.json version $version (expected v$version)."
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match package.json version $version."
             exit 1
           fi
-      - name: Check RELEASE_NOTES.md has this version
-        run: |
-          tag="${GITHUB_REF#refs/tags/}"
-          grep -q "^## ${tag}\b" RELEASE_NOTES.md || { echo "::error::Add a '## ${tag}' section to RELEASE_NOTES.md."; exit 1; }
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -38,27 +35,30 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
-  # One draft for every build to upload into, so parallel builds don't each make their own.
-  draft:
-    needs: [test]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Create the draft release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          tag="${GITHUB_REF#refs/tags/}"
-          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --draft --title "Tandem $tag" --notes ""
-
   build:
-    needs: [draft]
+    needs: [test]
     strategy:
-      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            args: --linux AppImage
+          - os: windows-2022
+            platform: win
+            args: --win nsis
+          - os: macos-latest
+            platform: mac
+            args: --mac dmg zip
     runs-on: ${{ matrix.os }}
     steps:
+      # The signing certificates (Windows and macOS) carry the owner's real name, and
+      # electron-builder logs the signing identity. Mask it in this job's log.
+      - name: Mask the signer's name
+        shell: bash
+        env:
+          AZURE_PUBLISHER_NAME: ${{ secrets.AZURE_PUBLISHER_NAME }}
+        run: '[ -z "$AZURE_PUBLISHER_NAME" ] || echo "::add-mask::$AZURE_PUBLISHER_NAME"'
+
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -69,15 +69,15 @@ jobs:
       - run: npm run build
 
       - name: Build and publish (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.platform == 'linux'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --linux AppImage --publish always
+        run: npx electron-builder ${{ matrix.args }} --publish always
 
-      # Windows is signed with Azure Artifact Signing. Fail before the slow build if
-      # the credentials are missing.
+      # Windows is signed with Azure Artifact Signing. Without the credentials it
+      # can't authenticate, so fail before the slow build instead of after it.
       - name: Check the Windows signing secrets are set
-        if: runner.os == 'Windows'
+        if: matrix.platform == 'win'
         shell: bash
         env:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -91,7 +91,7 @@ jobs:
       # The signing options are passed here rather than kept in package.json: the
       # certificate's publisher name comes from a secret so it isn't in the repo.
       - name: Build, sign and publish (Windows)
-        if: runner.os == 'Windows'
+        if: matrix.platform == 'win'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -100,7 +100,7 @@ jobs:
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
           AZURE_PUBLISHER_NAME: ${{ secrets.AZURE_PUBLISHER_NAME }}
         run: |
-          npx electron-builder --win nsis --publish always \
+          npx electron-builder ${{ matrix.args }} --publish always \
             -c.win.azureSignOptions.publisherName="$AZURE_PUBLISHER_NAME" \
             -c.win.azureSignOptions.endpoint=https://eus.codesigning.azure.net/ \
             -c.win.azureSignOptions.codeSigningAccountName=darkharasho-signing \
@@ -108,7 +108,7 @@ jobs:
       # Only the status is printed: the signer's name must not end up in the log.
       # The release stays a draft if this fails, since publish needs every build.
       - name: Verify the Windows installer is signed
-        if: runner.os == 'Windows'
+        if: matrix.platform == 'win'
         shell: pwsh
         run: |
           $files = Get-ChildItem release -Filter *-setup.exe
@@ -119,17 +119,71 @@ jobs:
             if ($status -ne 'Valid') { Write-Error "$($f.Name) is not validly signed"; exit 1 }
           }
 
+      # macOS signs and notarizes with the Developer ID certificate when its secrets are
+      # set. electron-builder's own keychain setup breaks on current runner images (see
+      # Sai's release.yml), so import the certificate ourselves and leave CSC_LINK unset.
+      - name: Check for the macOS signing secrets
+        id: macsign
+        if: matrix.platform == 'mac'
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+        run: |
+          if [ -n "$CSC_LINK" ] && [ -n "$APPLE_ID" ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::macOS signing secrets aren't set; building an ad-hoc signed app (Gatekeeper will warn and auto-update won't install on macOS)."
+          fi
+      - name: Import the macOS signing certificate
+        if: matrix.platform == 'mac' && steps.macsign.outputs.signed == 'true'
+        uses: apple-actions/import-codesign-certs@v7
+        with:
+          p12-file-base64: ${{ secrets.CSC_LINK }}
+          p12-password: ${{ secrets.CSC_KEY_PASSWORD }}
+          keychain: signing_temp
+      # electron-builder silently ad-hoc signs when it can't see an identity, which only
+      # surfaces later as a notarization rejection. No identity is printed on failure.
+      - name: Verify the macOS signing identity is visible
+        if: matrix.platform == 'mac' && steps.macsign.outputs.signed == 'true'
+        run: |
+          security find-identity -v -p codesigning signing_temp.keychain | grep -q "Developer ID Application" \
+            || { echo "::error::No Developer ID Application identity in signing_temp.keychain"; exit 1; }
+      - name: Build, sign, notarize and publish (macOS)
+        if: matrix.platform == 'mac' && steps.macsign.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Must keep the .keychain suffix: it goes straight to `security find-identity`.
+          CSC_KEYCHAIN: signing_temp.keychain
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: npx electron-builder ${{ matrix.args }} --publish always
+      # Ad-hoc signing needs the hardened runtime off: it rejects Electron's frameworks,
+      # which are signed with a different Team ID.
+      - name: Build and publish, ad-hoc signed (macOS)
+        if: matrix.platform == 'mac' && steps.macsign.outputs.signed != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder ${{ matrix.args }} --publish always -c.mac.identity=- -c.mac.notarize=false -c.mac.hardenedRuntime=false
+
   publish:
     needs: [build]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Set the release notes and publish
+      # Publishing makes the release latest (electron-updater reads /releases/latest).
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          tag: ${{ github.ref_name }}
         run: |
-          tag="${GITHUB_REF#refs/tags/}"
-          # The section under "## <tag>", up to the next "## ".
-          awk -v t="## $tag" 'index($0, t) == 1 {on=1; next} /^## / {on=0} on' RELEASE_NOTES.md > "$RUNNER_TEMP/notes.md"
-          gh release edit "$tag" --notes-file "$RUNNER_TEMP/notes.md" --draft=false
+          # electron-builder creates the release itself if the /release skill's draft
+          # isn't there, with an empty body; fall back to GitHub's generated notes.
+          body="$(gh release view "$tag" --json body --jq '.body')"
+          if [ -z "$(printf '%s' "$body" | tr -d '[:space:]')" ]; then
+            echo "::warning::Release $tag has no notes; falling back to generated notes."
+            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$tag" --jq '.body' > "$RUNNER_TEMP/notes.md"
+            gh release edit "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          gh release edit "$tag" --draft=false --latest

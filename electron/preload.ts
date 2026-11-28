@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AgentEvent, TandemApi } from '../shared/types';
+import type { AgentEvent, TandemApi, UpdateState } from '../shared/types';
 import { artifactUrl } from './services/artifactDocument';
 
 type Envelope<T> = { ok: true; value: T } | { ok: false; code: string; message: string };
@@ -12,6 +12,17 @@ async function call<T>(channel: string, ...args: unknown[]): Promise<T> {
 
 const api: TandemApi = {
   platform: process.platform,
+  updates: {
+    version: () => ipcRenderer.invoke('update:version'),
+    state: () => ipcRenderer.invoke('update:state'),
+    check: () => ipcRenderer.invoke('update:check'),
+    install: () => ipcRenderer.invoke('update:install'),
+    onState: (cb) => {
+      const listener = (_e: Electron.IpcRendererEvent, s: UpdateState) => cb(s);
+      ipcRenderer.on('update:state', listener);
+      return () => ipcRenderer.removeListener('update:state', listener);
+    },
+  },
   workspaces: {
     root: () => call('workspaces:root'),
     list: () => call('workspaces:list'),

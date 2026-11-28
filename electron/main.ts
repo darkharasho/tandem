@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { StoreError, WorkspaceStore } from './services/workspaceStore';
 import { AgentRunner, BusyError } from './services/agent/runner';
 import { claudeExecutable } from './services/agent/claudeBinary';
+import { registerUpdater } from './services/updater';
 import { MIN_H, MIN_W, defaultBounds, isVisibleOn, loadWindowState, saveWindowState } from './services/windowState';
 import {
   ARTIFACT_CSP,
@@ -228,6 +229,7 @@ app.whenReady().then(() => {
   lockDownSession();
   registerArtifactProtocol();
   registerIpc();
+  registerUpdater(() => mainWindow);
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

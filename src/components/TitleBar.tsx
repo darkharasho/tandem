@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, FolderOpen, PanelRightOpen, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { Workspace, WorkspaceSummary } from '../../shared/types';
 import { InlineEdit } from './InlineEdit';
+import { UpdatePill } from './UpdatePill';
 
 interface Props {
   platform: string;
@@ -94,6 +95,8 @@ export function TitleBar(p: Props) {
       </nav>
 
       <div className="flex-1" />
+
+      <UpdatePill />
 
       {!p.railOpen && (
         <button

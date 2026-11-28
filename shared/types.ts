@@ -254,8 +254,24 @@ export type AgentEvent = { workspaceId: string; boardId: string } & (
 );
 
 /** The API the preload script exposes on `window.tandem`. */
+/** Auto-update progress, pushed from main as it changes. */
+export interface UpdateState {
+  phase: 'idle' | 'checking' | 'downloading' | 'ready' | 'error';
+  version?: string;
+  percent?: number;
+  message?: string;
+}
+
 export interface TandemApi {
   platform: string;
+  updates: {
+    version(): Promise<string>;
+    state(): Promise<UpdateState>;
+    check(): Promise<void>;
+    /** Restarts into the downloaded update. */
+    install(): Promise<void>;
+    onState(cb: (state: UpdateState) => void): () => void;
+  };
   workspaces: {
     root(): Promise<string>;
     list(): Promise<WorkspaceSummary[]>;
