@@ -1,7 +1,8 @@
 import { DIRECTIONS, ICON_NAMES, SHAPES, TONES } from '../../../shared/diagram';
 import { CDN_ALLOWLIST } from '../artifactDocument';
 import { stepRun } from '../../../shared/plan';
-import type { Artifact, PlanDoc, PlanRun, PlanStep } from '../../../shared/types';
+import { boxOf, describeItem, isFramed, nearestTo } from '../../../shared/items';
+import type { Artifact, BoardItem, PlanDoc, PlanRun, PlanStep } from '../../../shared/types';
 
 // Kept stable across turns and boards (no dates, ids or board state) so the
 // prompt prefix caches; per-turn board state goes in the user message instead.
@@ -17,6 +18,9 @@ export const SYSTEM_PROMPT = `You are the AI half of Tandem, a canvas-first work
 
 ## Notes
 The user can pin notes to a spot in an artifact (an element, a diagram node, or the whole card). When a message comes with [Notes to address], act on each one, then call resolve_note for it with a short summary of what changed. If a note can't be done or needs a decision, leave it open and say why in your reply. Notes are anchored by element selector and nearby text, so use those to find the spot in the source; the selector may be stale if the artifact changed since, so trust the quoted text over it. Don't resolve notes you weren't asked about.
+
+## Stickies, shapes and arrows
+The user's stickies, shapes and arrows are direction. When a message comes with [Items: ...], act on the open ones that ask for something relevant, then call mark_item_done with a short resolution. Don't move, restyle or delete the user's items unless asked. You may add stickies to ask a question or leave a suggestion, and shapes and arrows to sketch a layout or flow before building it. An arrow says what a sticky is about.
 
 ## Plans
 For larger or multi-part work (several artifacts, or one big build with distinct stages), or when the user asks for a plan, call propose_plan with 3–8 concrete steps and stop there: don't start building. Each step should produce or change something visible on the board. The user reviews the plan on its card (they can edit, reorder and skip steps) and approves it; Tandem then runs it one step per turn. If the user tells you in chat to go ahead with a plan, call start_plan. Small requests don't need a plan.
@@ -93,4 +97,41 @@ export function planStepPrompt(plan: Pick<Artifact, 'id' | 'title'>, doc: PlanDo
     `Do step ${n} now: ${step.title}${step.detail ? `\n${step.detail}` : ''}`,
     `When it's done, call update_plan_step with plan_id "${plan.id}" and step_id "${step.id}".`,
   ].join('\n');
+}
+
+/** The board's stickies, shapes and arrows, compactly, for each turn ('' if none). */
+export function itemsBlock(
+  items: BoardItem[],
+  artifacts: { id: string; title: string; x: number; y: number; w: number; h: number }[],
+  max = 40,
+): string {
+  if (!items.length) return '';
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const artifactById = new Map(artifacts.map((a) => [a.id, a]));
+  const label = (id: string) => {
+    const a = artifactById.get(id);
+    return a ? `artifact "${a.title}"` : byId.has(id) ? id : undefined;
+  };
+  const name = (id: string) => {
+    const a = artifactById.get(id);
+    return a ? `"${a.title}"` : id;
+  };
+  const candidates = [
+    ...artifacts.map((a) => ({ id: a.id, frame: { x: a.x, y: a.y, w: a.w, h: a.h } })),
+    ...items.filter(isFramed).map((i) => ({ id: i.id, frame: { x: i.x, y: i.y, w: i.w, h: i.h } })),
+  ];
+  const near = (i: BoardItem): string | undefined => {
+    if (!isFramed(i)) return undefined;
+    const arrow = items.find((x) => x.type === 'arrow' && !x.done && 'id' in x.from && x.from.id === i.id && 'id' in x.to && boxOf(x.to.id, artifacts, items));
+    let target = arrow && arrow.type === 'arrow' && 'id' in arrow.to ? arrow.to.id : undefined;
+    target ??= nearestTo(i, candidates.filter((c) => c.id !== i.id));
+    return target ? `near ${name(target)}` : undefined;
+  };
+
+  const open = items.filter((i) => !i.done).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
+  const done = items.length - open.length;
+  const lines = open.slice(0, max).map((i) => describeItem(i, { label, near: near(i) }));
+  if (open.length > max) lines.push(`${open.length - max} more; list_items shows all`);
+  if (done) lines.push(`${done} done item${done === 1 ? '' : 's'} hidden`);
+  return `[Items:\n${lines.join('\n')}]`;
 }

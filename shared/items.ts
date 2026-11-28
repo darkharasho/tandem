@@ -92,21 +92,34 @@ export function nearestTo(f: Frame, candidates: { id: string; frame: Frame }[], 
   return best;
 }
 
-function endText(e: ArrowEnd, ctx: { label(id: string): string | undefined }): string {
-  if ('id' in e) return ctx.label(e.id) ?? e.id;
-  return `(${Math.round(e.x)}, ${Math.round(e.y)})`;
+/** Longest item text shown to the AI. */
+const DESCRIBE_TEXT_MAX = 200;
+
+function oneLine(text: string): string {
+  const t = text.replace(/\s*\n\s*/g, ' ').trim();
+  return t.length > DESCRIBE_TEXT_MAX ? `${t.slice(0, DESCRIBE_TEXT_MAX - 1)}…` : t;
 }
 
-/** One line describing an item for the AI. */
+function endText(e: ArrowEnd, ctx: { label(id: string): string | undefined }): string {
+  if ('id' in e) return ctx.label(e.id) ?? e.id;
+  return `${Math.round(e.x)},${Math.round(e.y)}`;
+}
+
+/**
+ * One line describing an item for the AI. `ctx.label` names an arrow end's
+ * target (an artifact as `artifact "Title"`, else the id); `ctx.near` is the
+ * placement already worded, e.g. `near "Tip calculator"`; without it a framed
+ * item is placed `at x,y`.
+ */
 export function describeItem(i: BoardItem, ctx: { label(id: string): string | undefined; near?: string }): string {
-  const state = i.done ? ` [done${i.resolution ? `: ${i.resolution}` : ''}]` : '';
+  const state = i.done ? ` [done${i.resolution ? `: ${oneLine(i.resolution)}` : ''}]` : '';
   if (i.type === 'arrow') {
-    const text = i.text ? ` "${i.text}"` : '';
-    return `${i.id}: arrow from ${endText(i.from, ctx)} to ${endText(i.to, ctx)}${text}${state}`;
+    const text = i.text ? `: "${oneLine(i.text)}"` : '';
+    return `arrow ${i.id}: ${endText(i.from, ctx)} → ${endText(i.to, ctx)}${text}${state}`;
   }
-  const kind = i.type === 'sticky' ? `${i.color} sticky` : `${i.color} ${i.shape}`;
-  const near = ctx.near ? ` near ${ctx.near}` : '';
-  return `${i.id}: ${kind}${near} "${i.text}"${state}`;
+  const place = ctx.near ?? `at ${Math.round(i.x)},${Math.round(i.y)}`;
+  const kind = i.type === 'sticky' ? `sticky ${i.id} (${i.color}, ${i.by}, ${place})` : `shape ${i.id} (${i.shape}, ${i.by}, ${place})`;
+  return `${kind}: "${oneLine(i.text)}"${state}`;
 }
 
 function sameIgnoringStamp(a: BoardItem, b: BoardItem): boolean {

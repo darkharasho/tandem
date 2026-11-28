@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrowPoints, diffItems, freeEnds, mergeItemChanges, mergeItemReply, nearestTo, resolveEnd } from '../shared/items';
+import { arrowPoints, describeItem, diffItems, freeEnds, mergeItemChanges, mergeItemReply, nearestTo, resolveEnd } from '../shared/items';
 import type { ArrowItem, Frame, StickyItem } from '../shared/types';
 
 const sticky = (id: string, text = 'hi', updatedAt = 't1'): StickyItem => ({
@@ -123,5 +123,22 @@ describe('freeEnds', () => {
     const items = [arrow('x', { id: 'a' }, { x: 500, y: 50 }), arrow('gone', { id: 'a' }, { x: 0, y: 0 })];
     const out = freeEnds(items, new Set(['a', 'gone']), (id) => odd[id]);
     expect(out).toEqual([arrow('x', { x: 100, y: 50 }, { x: 500, y: 50 })]);
+  });
+});
+
+describe('describeItem', () => {
+  const ctx = { label: (id: string) => (id === 'art' ? 'artifact "Tip"' : undefined) };
+  it('describes a framed item with its place, rounded', () => {
+    expect(describeItem({ ...sticky('s1', 'yo'), x: 10.4, y: 20.6 }, ctx)).toBe('sticky s1 (yellow, you, at 10,21): "yo"');
+    expect(describeItem(sticky('s1', 'yo'), { ...ctx, near: 'near "Tip"' })).toBe('sticky s1 (yellow, you, near "Tip"): "yo"');
+  });
+  it('describes arrows with labelled and free ends', () => {
+    const a: ArrowItem = { id: 'a1', type: 'arrow', from: { id: 's1' }, to: { id: 'art' }, by: 'you', createdAt: 't', updatedAt: 't' };
+    expect(describeItem(a, ctx)).toBe('arrow a1: s1 → artifact "Tip"');
+    expect(describeItem({ ...a, from: { x: 1.2, y: 3.7 }, to: { id: 's9' } }, ctx)).toBe('arrow a1: 1,4 → s9');
+  });
+  it('marks done items, with the resolution when there is one', () => {
+    expect(describeItem({ ...sticky('s1', 'yo'), done: true }, ctx)).toMatch(/: "yo" \[done\]$/);
+    expect(describeItem({ ...sticky('s1', 'yo'), done: true, resolution: 'bigger' }, ctx)).toMatch(/\[done: bigger\]$/);
   });
 });

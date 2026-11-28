@@ -12,7 +12,7 @@ import { firstSentence, mergeChanges, nextStep, progress, stepRun } from '../../
 import type { WorkspaceStore } from '../workspaceStore';
 import { CanvasTools, describeNote } from './canvasTools';
 import { buildCanvasServer, CANVAS_SERVER, CANVAS_TOOL_NAMES } from './agentTools';
-import { SYSTEM_PROMPT, boardNote, notesBlock, planStepPrompt } from './prompt';
+import { SYSTEM_PROMPT, boardNote, itemsBlock, notesBlock, planStepPrompt } from './prompt';
 
 export const MODEL = 'claude-opus-5-5';
 const EFFORT = 'high';
@@ -172,7 +172,8 @@ export class AgentRunner {
       const sent = new Set(user.noteIds ?? []);
       const notes = notesBlock(b.notes.filter((n) => sent.has(n.id)).map((n) => describeNote(n, byId.get(n.artifactId))));
       const open = b.notes.filter((n) => n.status === 'open' && !sent.has(n.id)).length;
-      const prompt = `${prefix}${boardNote(b.name, b.artifacts, open)}\n\n${notes}${promptText ?? user.text}`;
+      const itemsText = itemsBlock(b.items, b.artifacts);
+      const prompt = `${prefix}${boardNote(b.name, b.artifacts, open)}${itemsText ? `\n${itemsText}` : ''}\n\n${notes}${promptText ?? user.text}`;
       const options: Record<string, unknown> = {
         systemPrompt: SYSTEM_PROMPT,
         model: MODEL,

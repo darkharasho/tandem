@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vitest';
+import { itemsBlock } from '../electron/services/agent/prompt';
+import type { ArrowItem, BoardItem, ShapeItem, StickyItem } from '../shared/types';
+
+const art = { id: 'art_1', title: 'Tip calculator', x: 0, y: 0, w: 400, h: 300 };
+
+const sticky = (id: string, o: Partial<StickyItem> = {}): StickyItem => ({
+  id, type: 'sticky', text: 'hi', color: 'yellow', x: 450, y: 0, w: 120, h: 80, by: 'you', createdAt: 't0', updatedAt: 't1', ...o,
+});
+const shape = (id: string, o: Partial<ShapeItem> = {}): ShapeItem => ({
+  id, type: 'shape', shape: 'rect', text: 'Login', color: 'blue', x: 1200, y: 400, w: 100, h: 60, by: 'ai', createdAt: 't0', updatedAt: 't1', ...o,
+});
+const arrow = (id: string, o: Partial<ArrowItem> = {}): ArrowItem => ({
+  id, type: 'arrow', from: { id: 's1' }, to: { id: 'art_1' }, by: 'you', createdAt: 't0', updatedAt: 't1', ...o,
+});
+
+describe('itemsBlock', () => {
+  it('lists open items compactly and counts done ones', () => {
+    const items: BoardItem[] = [
+      sticky('s1', { text: 'make the totals bigger', updatedAt: 't5' }),
+      shape('b2', { updatedAt: 't4' }),
+      arrow('a3', { updatedAt: 't3' }),
+      sticky('d1', { done: true }),
+      sticky('d2', { done: true }),
+      sticky('d3', { done: true }),
+    ];
+    expect(itemsBlock(items, [art])).toBe(
+      [
+        '[Items:',
+        'sticky s1 (yellow, you, near "Tip calculator"): "make the totals bigger"',
+        'shape b2 (rect, ai, at 1200,400): "Login"',
+        'arrow a3: s1 → artifact "Tip calculator"',
+        '3 done items hidden]',
+      ].join('\n'),
+    );
+  });
+
+  it('is empty with no items', () => {
+    expect(itemsBlock([], [art])).toBe('');
+  });
+
+  it('prefers the target of an open arrow over the nearest thing', () => {
+    const items = [sticky('s1', { x: 450, y: 0 }), shape('b2', { x: 2000, y: 2000 }), arrow('a1', { from: { id: 's1' }, to: { id: 'b2' } })];
+    expect(itemsBlock(items, [art]).split('\n')[1]).toBe('sticky s1 (yellow, you, near b2): "hi"');
+  });
+
+  it('caps open items and says how many more', () => {
+    const items = Array.from({ length: 45 }, (_, i) => sticky(`s${i}`, { x: 5000 + i * 1000, updatedAt: `t${String(i).padStart(2, '0')}` }));
+    const lines = itemsBlock(items, []).split('\n');
+    expect(lines).toHaveLength(1 + 40 + 1);
+    expect(lines[1]).toContain('sticky s44');
+    expect(lines[41]).toBe('5 more; list_items shows all]');
+  });
+
+  it('shows only the done count when everything is done', () => {
+    expect(itemsBlock([sticky('a', { done: true }), arrow('b', { done: true })], [])).toBe('[Items:\n2 done items hidden]');
+  });
+
+  it('clips long text to one line', () => {
+    const line = itemsBlock([sticky('s1', { text: `first\nsecond ${'x'.repeat(300)}` })], []).split('\n');
+    expect(line).toHaveLength(2);
+    const text = line[1].slice(line[1].indexOf('"') + 1, line[1].lastIndexOf('"'));
+    expect(text.length).toBeLessThanOrEqual(200);
+    expect(text.startsWith('first second x')).toBe(true);
+    expect(text.endsWith('…')).toBe(true);
+  });
+});
