@@ -40,7 +40,7 @@ export function InsertMenu({ onInsert }: { onInsert: (s: Sample) => void }) {
         <ChevronDown size={13} className="text-fg-3" />
       </button>
       {open && (
-        <div className="mt-1.5 w-56 rounded-xl border border-subtle bg-s3 p-1.5 shadow-2xl shadow-black/40" role="menu">
+        <div className="absolute bottom-full left-0 mb-1.5 w-56 rounded-xl border border-subtle bg-s3 p-1.5 shadow-2xl shadow-black/40" role="menu">
           {SAMPLES.map((s) => (
             <button
               key={s.kind}

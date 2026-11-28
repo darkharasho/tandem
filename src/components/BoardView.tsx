@@ -6,9 +6,9 @@ import type { Sample } from '../lib/samples';
 import { ArtifactCard, CHROME_H, type FitMode, type FitRequest } from './artifacts/ArtifactCard';
 import type { CanvasWheel } from './artifacts/HtmlArtifact';
 import { BoardCanvas, useCanvasZoom, type CanvasControls } from './BoardCanvas';
-import { InsertMenu } from './InsertMenu';
+import { Toolbar } from './Toolbar';
+import { isPanning, toolForKey, tools, useTool } from '../lib/toolStore';
 import { notes, useNotes } from '../lib/notesStore';
-import { MessageSquarePlus } from 'lucide-react';
 
 const api = window.tandem;
 const DRAG_SLOP = 3;
@@ -36,6 +36,8 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
   const controls = useRef<CanvasControls | null>(null);
   const noteKey = `${workspaceId}/${board.id}`;
   const placing = useNotes((s) => s.placing);
+  const tool = useTool((s) => s.tool);
+  const panning = useTool(isPanning);
   // The board's notes move into the shared store (the rail reads them too).
   useEffect(() => {
     notes.load(noteKey, board.notes ?? []);
@@ -127,9 +129,17 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
   const selRef = useRef(selection);
   selRef.current = selection;
   useEffect(() => {
+    const isEditing = (t: HTMLElement | null) => !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      const editing = isEditing(e.target as HTMLElement | null);
+      if (editing) return;
+      if (e.key === ' ' || e.code === 'Space') {
+        // Hold Space to pan. No page scroll, no button activation, no key-repeat churn.
+        e.preventDefault();
+        if (!e.repeat) tools.setSpace(true);
+        return;
+      }
+      const next = toolForKey(e, editing);
       if ((e.key === 'Delete' || e.key === 'Backspace') && selRef.current.length) {
         e.preventDefault();
         remove(selRef.current);
@@ -138,14 +148,34 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
         if (s.placing) notes.setPlacing(false);
         else if (s.draft) notes.startDraft(null);
         else if (s.openId) notes.open(null);
-        else setSelection([]);
+        else {
+          if (tools.get().tool !== 'select') tools.set('select');
+          setSelection([]);
+        }
+      } else if (next) {
+        e.preventDefault();
+        notes.setPlacing(false);
+        tools.set(next);
       } else if ((e.key === 'n' || e.key === 'N') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         notes.setPlacing(!notes.get().placing);
       }
     };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key !== ' ' && e.code !== 'Space') return;
+      if (tools.get().spaceHeld) e.preventDefault();
+      tools.setSpace(false);
+    };
+    const onBlur = () => tools.setSpace(false);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      tools.setSpace(false);
+    };
   }, [remove]);
 
   return (
@@ -153,6 +183,8 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
       initialViewport={board.viewport}
       onViewportChange={saveViewport}
       isEmpty={board.artifacts.length === 0}
+      panAnywhere={panning}
+      cursorClass={tool === 'sticky' || tool === 'shape' || tool === 'arrow' ? 'cursor-crosshair' : 'cursor-default'}
       controlRef={controls}
       onBackgroundPointerDown={() => {
         setSelection([]);
@@ -163,21 +195,13 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
       }}
       overlay={
         <>
-          <div className="absolute left-4 top-4 z-30 flex items-start gap-2">
-            <InsertMenu onInsert={(s) => void insert(s)} />
-            <button
-              className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] backdrop-blur ${
-                placing ? 'border-accent bg-accent-dim text-fg' : 'border-subtle bg-s1/90 text-fg hover:bg-s3'
-              }`}
-              onClick={() => notes.setPlacing(!placing)}
-              disabled={board.artifacts.length === 0}
-              title="Pin a note to a card (N)"
-              aria-pressed={placing}
-            >
-              <MessageSquarePlus size={14} className="text-accent" />
-              Note
-            </button>
-          </div>
+          <Toolbar
+            controls={controls}
+            placingNote={placing}
+            onToggleNote={() => notes.setPlacing(!placing)}
+            onInsert={(s) => void insert(s)}
+            disabledNote={board.artifacts.length === 0}
+          />
           {placing && (
             <div className="pointer-events-none absolute left-1/2 top-4 z-30 -translate-x-1/2 rounded-full border border-accent/40 bg-s2/95 px-3.5 py-1.5 text-[12px] text-fg-2 shadow-lg backdrop-blur">
               Click any part of a card to pin a note there, or its title bar for the whole card.{' '}

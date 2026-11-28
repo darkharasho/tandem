@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Maximize, Minus, Plus, Sparkles } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import type { Frame, Viewport } from '../../shared/types';
 import { DEFAULT_VIEWPORT, panBy, revealViewport, screenToWorld, wheelZoomFactor, zoomAt } from '../lib/viewport';
 
@@ -13,6 +13,14 @@ export interface CanvasControls {
   worldCenter(): { x: number; y: number };
   /** Smoothly brings a world rect into view (no-op if it's already visible). */
   reveal(frame: Frame): void;
+  /** Current zoom (1 = 100%). */
+  zoom(): number;
+  /** Zooms about the canvas centre. */
+  zoomBy(factor: number): void;
+  /** Back to 100%, keeping the centre fixed. */
+  resetZoom(): void;
+  /** Back to the origin at 100%. */
+  home(): void;
 }
 
 const ZoomContext = createContext(1);
@@ -28,6 +36,10 @@ interface Props {
   onBackgroundPointerDown?: () => void;
   /** Rendered above the canvas, outside the transformed world. */
   overlay?: ReactNode;
+  /** Pointer down anywhere (over cards and iframes too) pans; the Hand tool / held Space. */
+  panAnywhere?: boolean;
+  /** CSS cursor class for the idle canvas (e.g. a placing tool's crosshair). */
+  cursorClass?: string;
   children?: ReactNode;
 }
 
@@ -44,7 +56,7 @@ const DOT_GAP = 24;
  *   drag empty canvas      → pan
  *   ⌘/ctrl 0, =, -         → reset / zoom in / zoom out
  */
-export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, controlRef, onBackgroundPointerDown, overlay, children }: Props) {
+export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, controlRef, onBackgroundPointerDown, overlay, panAnywhere = false, cursorClass = 'cursor-default', children }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [vp, setVp] = useState<Viewport>(initialViewport);
   const [panning, setPanning] = useState(false);
@@ -98,6 +110,10 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
         const r = ref.current?.getBoundingClientRect();
         return screenToWorld(vpRef.current, (r?.width ?? 0) / 2, (r?.height ?? 0) / 2);
       },
+      zoom: () => vpRef.current.zoom,
+      zoomBy: (factor) => zoomBy(factor),
+      resetZoom: () => zoomBy(1 / vpRef.current.zoom),
+      home: () => setVp(DEFAULT_VIEWPORT),
       reveal(frame) {
         const r = ref.current?.getBoundingClientRect();
         if (!r) return;
@@ -157,8 +173,10 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
 
   const onPointerDown = (e: React.PointerEvent) => {
     // Only the background pans; artifacts handle their own pointers.
-    if (e.target !== e.currentTarget || (e.button !== 0 && e.button !== 1)) return;
-    onBackgroundPointerDown?.();
+    if (e.button !== 0 && e.button !== 1) return;
+    // The pan-capture overlay sits over everything while panAnywhere is on.
+    if (!panAnywhere && e.target !== e.currentTarget) return;
+    if (!panAnywhere) onBackgroundPointerDown?.();
     drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
     e.currentTarget.setPointerCapture(e.pointerId);
     setPanning(true);
@@ -185,7 +203,7 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
     <div className="relative h-full w-full overflow-hidden bg-[var(--canvas-bg)]">
       <div
         ref={ref}
-        className={`absolute inset-0 ${panning ? 'cursor-grabbing' : 'cursor-default'}`}
+        className={`absolute inset-0 ${panning ? 'cursor-grabbing' : panAnywhere ? 'cursor-grab' : cursorClass}`}
         style={{
           backgroundImage: dotsVisible ? 'radial-gradient(circle, var(--canvas-dot) 1px, transparent 1.2px)' : undefined,
           backgroundSize: `${gap}px ${gap}px`,
@@ -203,9 +221,10 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
         >
           <ZoomContext.Provider value={vp.zoom}>{children}</ZoomContext.Provider>
         </div>
+        {panAnywhere && <div className="absolute inset-0 z-10" data-testid="pan-capture" />}
       </div>
 
-      {overlay}
+      <ZoomContext.Provider value={vp.zoom}>{overlay}</ZoomContext.Provider>
 
       {isEmpty && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
@@ -221,40 +240,7 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
           </div>
         </div>
       )}
-
-      <div className="absolute bottom-4 left-4 flex items-center gap-0.5 rounded-lg border border-subtle bg-s1/90 p-0.5 backdrop-blur">
-        <ZoomButton label="Zoom out" onClick={() => zoomBy(1 / 1.2)}>
-          <Minus size={14} />
-        </ZoomButton>
-        <button
-          className="no-drag h-7 min-w-[52px] rounded-md px-1.5 font-mono text-[11px] text-fg-2 hover:bg-s4 hover:text-fg"
-          onClick={() => zoomBy(1 / vp.zoom)}
-          title="Reset zoom to 100%"
-        >
-          {Math.round(vp.zoom * 100)}%
-        </button>
-        <ZoomButton label="Zoom in" onClick={() => zoomBy(1.2)}>
-          <Plus size={14} />
-        </ZoomButton>
-        <div className="mx-0.5 h-4 w-px bg-subtle" />
-        <ZoomButton label="Back to origin (Ctrl+0)" onClick={() => setVp(DEFAULT_VIEWPORT)}>
-          <Maximize size={13} />
-        </ZoomButton>
-      </div>
     </div>
-  );
-}
-
-function ZoomButton({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
-  return (
-    <button
-      className="flex h-7 w-7 items-center justify-center rounded-md text-fg-2 hover:bg-s4 hover:text-fg"
-      onClick={onClick}
-      title={label}
-      aria-label={label}
-    >
-      {children}
-    </button>
   );
 }
 
