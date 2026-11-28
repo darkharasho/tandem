@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { MIN_H, MIN_W, fitFrame, growFrame, moveFrames, placeNew, pressSelection, resizeFrame } from '../src/lib/frames';
+import {
+  ITEM_MIN,
+  MIN_H,
+  MIN_W,
+  STICKY_MIN,
+  fitFrame,
+  growFrame,
+  moveFrames,
+  placeNew,
+  pressSelection,
+  raiseOrder,
+  resizeFrame,
+  zIndexOf,
+} from '../src/lib/frames';
 
 const f = { x: 10, y: 20, w: 400, h: 300 };
 
@@ -15,6 +28,23 @@ describe('frames', () => {
     expect(resizeFrame(f, 'r', 50, 999)).toEqual({ ...f, w: 450 });
     expect(resizeFrame(f, 'b', 999, 50)).toEqual({ ...f, h: 350 });
     expect(resizeFrame(f, 'rb', -9999, -9999)).toEqual({ ...f, w: MIN_W, h: MIN_H });
+  });
+
+  it('resizes to a caller-supplied minimum (items and stickies)', () => {
+    expect(resizeFrame(f, 'rb', -9999, -9999, ITEM_MIN)).toEqual({ ...f, w: ITEM_MIN.w, h: ITEM_MIN.h });
+    expect(resizeFrame(f, 'rb', -9999, -9999, STICKY_MIN)).toEqual({ ...f, w: STICKY_MIN.w, h: STICKY_MIN.h });
+    expect(resizeFrame(f, 'r', 50, 0, ITEM_MIN)).toEqual({ ...f, w: 450 });
+  });
+
+  it('orders cards and items on one stack', () => {
+    expect(raiseOrder(['a', 'b'], ['a', 'b', 'c', 'd'], [])).toEqual(['a', 'b', 'c', 'd']);
+    expect(raiseOrder(['a', 'b'], ['a', 'b', 'c'], ['a', 'c'])).toEqual(['b', 'a', 'c']);
+    expect(raiseOrder(['x', 'a', 'b'], ['a', 'b'], ['b'])).toEqual(['a', 'b']);
+    const order = ['a', 'b'];
+    expect(raiseOrder(order, ['a', 'b'], [])).toEqual(order);
+    expect(zIndexOf(['a', 'b'], 'a')).toBe(1);
+    expect(zIndexOf(['a', 'b'], 'b')).toBe(2);
+    expect(zIndexOf(['a', 'b'], 'z')).toBe(3);
   });
 
   it('fits to content plus header', () => {

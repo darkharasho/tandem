@@ -1,4 +1,7 @@
 import type { Frame } from '../../shared/types';
+import { ITEM_MIN, STICKY_MIN } from '../../shared/items';
+
+export { ITEM_MIN, STICKY_MIN };
 
 export const MIN_W = 180;
 export const MIN_H = 110;
@@ -13,12 +16,38 @@ export function moveFrames(start: Record<string, Frame>, dx: number, dy: number)
   return out;
 }
 
-export function resizeFrame(f: Frame, edge: Edge, dx: number, dy: number): Frame {
+export function resizeFrame(
+  f: Frame,
+  edge: Edge,
+  dx: number,
+  dy: number,
+  min: { w: number; h: number } = { w: MIN_W, h: MIN_H },
+): Frame {
   return {
     ...f,
-    w: edge === 'b' ? f.w : Math.round(Math.max(MIN_W, f.w + dx)),
-    h: edge === 'r' ? f.h : Math.round(Math.max(MIN_H, f.h + dy)),
+    w: edge === 'b' ? f.w : Math.round(Math.max(min.w, f.w + dx)),
+    h: edge === 'r' ? f.h : Math.round(Math.max(min.h, f.h + dy)),
   };
+}
+
+/**
+ * The shared stacking order of cards and board items, bottom to top. Ids missing
+ * from `order` are appended in `allIds` order; `raised` ids move to the top, keeping
+ * their stack order; ids not in `allIds` are dropped.
+ */
+export function raiseOrder(order: string[], allIds: string[], raised: string[]): string[] {
+  const known = new Set(allIds);
+  const base = order.filter((id) => known.has(id));
+  const present = new Set(base);
+  for (const id of allIds) if (!present.has(id)) base.push(id);
+  const top = new Set(raised);
+  return [...base.filter((id) => !top.has(id)), ...base.filter((id) => top.has(id))];
+}
+
+/** 1-based position on the stack; unknown ids sit on top of everything. */
+export function zIndexOf(order: string[], id: string): number {
+  const i = order.indexOf(id);
+  return i === -1 ? order.length + 1 : i + 1;
 }
 
 /** Sizes a card so its body fits the reported content size. */
