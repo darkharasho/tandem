@@ -55,6 +55,7 @@
   --color-fg-2: var(--text-secondary);
   --color-fg-3: var(--text-muted);
   --color-danger: var(--red);
+  --color-ok: var(--green);
   --font-ui: var(--font-ui);
   --font-mono: var(--font-mono);
 }

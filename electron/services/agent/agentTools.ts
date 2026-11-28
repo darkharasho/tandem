@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { CanvasTools, ToolError } from './canvasTools';
 
 export const CANVAS_SERVER = 'canvas';
-const NAMES = ['list_artifacts', 'read_artifact', 'create_artifact', 'update_artifact', 'edit_artifact', 'rename_artifact', 'delete_artifact', 'list_notes', 'resolve_note'] as const;
+const NAMES = ['list_artifacts', 'read_artifact', 'create_artifact', 'update_artifact', 'edit_artifact', 'rename_artifact', 'delete_artifact', 'list_notes', 'resolve_note', 'propose_plan', 'update_plan_step', 'start_plan'] as const;
 /** Fully-qualified tool names, for allowedTools. */
 export const CANVAS_TOOL_NAMES = NAMES.map((n) => `mcp__${CANVAS_SERVER}__${n}`);
 
@@ -21,7 +21,7 @@ async function run(fn: () => Promise<string>): Promise<Result> {
   }
 }
 
-const KIND = z.enum(['html', 'diagram', 'markdown', 'mermaid']);
+const KIND = z.enum(['html', 'diagram', 'markdown', 'mermaid', 'plan']);
 
 /** The board's tools, exposed to the agent as an in-process MCP server. */
 export function buildCanvasServer(t: CanvasTools): McpSdkServerConfigWithInstance {
@@ -44,7 +44,7 @@ export function buildCanvasServer(t: CanvasTools): McpSdkServerConfigWithInstanc
         {
           kind: KIND,
           title: z.string().describe('Short card title, a few words'),
-          source: z.string().describe('Full source: HTML, diagram JSON, Markdown or Mermaid'),
+          source: z.string().describe('Full source: HTML, diagram JSON, Markdown, Mermaid, or plan JSON'),
           width: z.number().int().min(180).max(2400).optional().describe('Card width in px; defaults suit each kind'),
           height: z.number().int().min(110).max(2400).optional(),
         },
@@ -82,6 +82,36 @@ export function buildCanvasServer(t: CanvasTools): McpSdkServerConfigWithInstanc
         "Mark a note addressed once you've acted on it. The summary is shown on the note's pin, so keep it to a short phrase about what changed.",
         { id: z.string(), summary: z.string().describe('A few words, e.g. "Enlarged the total and made it bold"') },
         (a) => run(() => t.resolveNote(a.id, a.summary)),
+      ),
+      tool(
+        'propose_plan',
+        'Put a plan on the board for the user to review, edit and approve. Use it before larger, multi-part work instead of starting straight away. Steps run one at a time, each as its own turn.',
+        {
+          title: z.string().describe('Short card title, e.g. "Plan: onboarding flow"'),
+          goal: z.string().optional().describe('One sentence: what the finished work is'),
+          steps: z
+            .array(z.object({ title: z.string().describe('Imperative, a few words'), detail: z.string().optional().describe('What exactly this step produces or changes') }))
+            .min(1)
+            .max(40),
+        },
+        (a) => run(() => t.proposePlan(a)),
+      ),
+      tool(
+        'update_plan_step',
+        "Record a plan step's outcome: done (with a short summary of what changed), failed (with the reason), or skipped.",
+        {
+          plan_id: z.string(),
+          step_id: z.string(),
+          status: z.enum(['done', 'failed', 'skipped']),
+          summary: z.string().describe('A few words, shown under the step'),
+        },
+        (a) => run(() => t.updatePlanStep(a)),
+      ),
+      tool(
+        'start_plan',
+        'Start running a plan once this reply ends. Only when the user has told you to go ahead with it.',
+        { id: z.string() },
+        (a) => run(() => t.startPlan(a.id)),
       ),
     ],
   });

@@ -35,6 +35,8 @@ import {
   type NotePatch,
 } from '../../shared/types';
 import { cleanLayout, type DiagramLayout } from '../../shared/diagram';
+import { cleanRun, newRun, parsePlan, serializePlan } from '../../shared/plan';
+import type { PlanDoc, PlanRun } from '../../shared/types';
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const TRASH_DIR = '.trash';
@@ -136,6 +138,14 @@ function cleanBody(body: unknown): string {
   if (!b) throw new StoreError('invalid_input', 'Note must not be empty');
   if (b.length > MAX_NOTE) throw new StoreError('invalid_input', `Note is longer than ${MAX_NOTE} characters`);
   return b;
+}
+
+/** Plans are stored normalised, so every step has a stable id. */
+function normalise(kind: ArtifactKind, source: string, run?: PlanRun): string {
+  if (kind !== 'plan') return source;
+  const r = parsePlan(source, Object.keys(run?.steps ?? {}));
+  if (r.error !== undefined) throw new StoreError('invalid_input', `Invalid plan: ${r.error}`);
+  return serializePlan(r.plan);
 }
 
 function checkKind(kind: ArtifactKind): ArtifactKind {
@@ -312,7 +322,9 @@ export class WorkspaceStore {
   async getBoard(wsId: string, boardId: string): Promise<Board> {
     const board = await readJson<Board>(this.boardFile(wsId, boardId), `Board ${boardId}`);
     if (board.id !== boardId) throw new StoreError('corrupt', `Board ${boardId} has an unexpected shape`);
-    return Array.isArray(board.notes) ? board : { ...board, notes: [] };
+    const notes = Array.isArray(board.notes) ? board.notes : [];
+    const artifacts = board.artifacts.map((a) => (a.kind === 'plan' && !a.plan ? { ...a, plan: newRun() } : a));
+    return { ...board, notes, artifacts };
   }
 
   async renameBoard(wsId: string, boardId: string, name: string): Promise<Board> {
@@ -382,12 +394,13 @@ export class WorkspaceStore {
   async createArtifact(wsId: string, boardId: string, input: NewArtifact): Promise<Artifact> {
     const kind = checkKind(input?.kind);
     const title = cleanName(input.title);
-    const source = checkSource(input.source);
+    const source = normalise(kind, checkSource(input.source));
     const frame = cleanFrame(input.frame);
     return this.withLock(wsId, async () => {
       const board = await this.getBoard(wsId, boardId);
       const at = this.stamp();
       const artifact: Artifact = { id: makeId(title), kind, title, version: 1, createdAt: at, updatedAt: at, ...frame };
+      if (kind === 'plan') artifact.plan = newRun();
       await writeTextAtomic(this.sourceFile(wsId, boardId, artifact, 1), source);
       await this.writeBoard(wsId, { ...board, updatedAt: at, artifacts: [...board.artifacts, artifact] });
       return artifact;
@@ -415,9 +428,10 @@ export class WorkspaceStore {
     checkSource(source);
     return this.withLock(wsId, async () => {
       const { board, artifact } = await this.findArtifact(wsId, boardId, artifactId);
+      const text = normalise(artifact.kind, source, artifact.plan);
       const at = this.stamp();
       const next = { ...artifact, version: opts.amend ? artifact.version : artifact.version + 1, updatedAt: at };
-      await writeTextAtomic(this.sourceFile(wsId, boardId, next, next.version), source);
+      await writeTextAtomic(this.sourceFile(wsId, boardId, next, next.version), text);
       await this.writeBoard(wsId, { ...board, updatedAt: at, artifacts: board.artifacts.map((a) => (a.id === artifactId ? next : a)) });
       return next;
     });
@@ -443,6 +457,50 @@ export class WorkspaceStore {
         ...board,
         artifacts: board.artifacts.map((a) => (clean[a.id] ? { ...a, ...clean[a.id] } : a)),
       });
+    });
+  }
+
+  // ── Plans ────────────────────────────────────────────────────────────────
+
+  /** A plan's latest content and run state. */
+  async readPlan(wsId: string, boardId: string, planId: string): Promise<{ artifact: Artifact; plan: PlanDoc; run: PlanRun }> {
+    const { artifact, source } = await this.readArtifactSource(wsId, boardId, planId);
+    if (artifact.kind !== 'plan') throw new StoreError('invalid_input', `${planId} is not a plan`);
+    const r = parsePlan(source);
+    if (r.error !== undefined) throw new StoreError('corrupt', `Plan ${planId} is unreadable: ${r.error}`);
+    return { artifact, plan: r.plan, run: artifact.plan ?? newRun() };
+  }
+
+  /** Read-modify-write of a plan's run state (not a new version: progress isn't content). */
+  async updatePlanRun(wsId: string, boardId: string, planId: string, fn: (run: PlanRun, plan: PlanDoc) => PlanRun): Promise<Artifact> {
+    return this.withLock(wsId, async () => {
+      const { plan, run } = await this.readPlan(wsId, boardId, planId);
+      const board = await this.getBoard(wsId, boardId);
+      const next = cleanRun(fn(structuredClone(run), plan));
+      let out!: Artifact;
+      const artifacts = board.artifacts.map((a) => (a.id === planId ? (out = { ...a, plan: next }) : a));
+      await this.writeBoard(wsId, { ...board, artifacts });
+      return out;
+    });
+  }
+
+  /** The user's edits to a plan's steps. Amends the latest version (fiddling with steps isn't worth a version each). */
+  async editPlan(wsId: string, boardId: string, planId: string, doc: PlanDoc): Promise<Artifact> {
+    const { artifact } = await this.readPlan(wsId, boardId, planId);
+    return this.updateArtifactSource(wsId, boardId, artifact.id, JSON.stringify(doc ?? {}), { amend: true });
+  }
+
+  /** Skip a step, or put it back to do. A running step can't be changed. */
+  async setPlanStep(wsId: string, boardId: string, planId: string, stepId: string, status: 'todo' | 'skipped'): Promise<Artifact> {
+    if (status !== 'todo' && status !== 'skipped') throw new StoreError('invalid_input', `Unknown step status: ${String(status)}`);
+    return this.updatePlanRun(wsId, boardId, planId, (run, plan) => {
+      if (!plan.steps.some((s) => s.id === stepId)) throw new StoreError('not_found', `Step ${stepId} not found`);
+      const cur = run.steps[stepId];
+      if (cur?.status === 'running') throw new StoreError('invalid_input', 'That step is running');
+      // Keep the change record, so undoing a re-run step still restores to before its first run.
+      run.steps[stepId] = { status, ...(cur?.changes ? { changes: cur.changes } : {}) };
+      if (status === 'todo' && run.state === 'done') run.state = 'paused';
+      return run;
     });
   }
 

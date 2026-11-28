@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Board, Frame, Viewport } from '../../shared/types';
+import type { Artifact, Board, Frame, Viewport } from '../../shared/types';
 import { wheelZoomFactor } from '../lib/viewport';
 import { fitFrame, growFrame, moveFrames, placeNew, pressSelection, resizeFrame, type Edge } from '../lib/frames';
 import type { Sample } from '../lib/samples';
@@ -313,6 +313,11 @@ function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardCha
 
   const onDelete = useCallback((id: string) => onRemove([id]), [onRemove]);
 
+  const onUpdate = useCallback(
+    (a: Artifact) => onBoardChange((b) => ({ ...b, artifacts: b.artifacts.map((x) => (x.id === a.id ? a : x)) })),
+    [onBoardChange],
+  );
+
   const onFit = useCallback(
     (id: string, content: { w: number; h: number }, mode: FitMode) => {
       const a = cur.current.board.artifacts.find((x) => x.id === id);
@@ -353,6 +358,7 @@ function ArtifactLayer({ workspaceId, board, selection, setSelection, onBoardCha
           onCanvasWheel={onCanvasWheel}
           placing={placing}
           onError={onError}
+          onUpdate={onUpdate}
         />
       ))}
     </>

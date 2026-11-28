@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ArrowUp, ChevronDown, Eraser, FilePen, FilePlus2, MessageSquare, PanelRightClose, Send, Square, Tag, Trash2 } from 'lucide-react';
+import { ArrowUp, ChevronDown, Eraser, FilePen, FilePlus2, ListChecks, MessageSquare, PanelRightClose, Send, Square, Tag, Trash2 } from 'lucide-react';
 import type { ActivityItem, ConversationMessage, Note } from '../../shared/types';
 import { noteNumber, useNotes } from '../lib/notesStore';
 import { revealArtifact, revealNote } from './BoardView';
@@ -31,13 +31,16 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const stick = useRef(true);
-  const running = live !== null;
+  // A running plan keeps the board busy between its steps' turns too.
+  const [planBusy, setPlanBusy] = useState(false);
+  const running = live !== null || planBusy;
 
   // Load this board's history (and whether a reply is still in flight).
   useEffect(() => {
     let alive = true;
     setMessages([]);
     setLive(null);
+    setPlanBusy(false);
     setNotice(null);
     Promise.all([api.agent.conversation(workspaceId, boardId), api.agent.running(workspaceId, boardId)])
       .then(([c, isRunning]) => {
@@ -45,6 +48,8 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
         setMessages(c.messages);
         // Switched back mid-reply: earlier deltas went to the other view; show progress from here on.
         if (isRunning) setLive({ id: 'pending', text: '', activity: [] });
+        // …and if that was a plan, stay busy until its run ends.
+        if (isRunning && c.messages.at(-1)?.planStep) setPlanBusy(true);
       })
       .catch((err: unknown) => alive && setNotice(err instanceof Error ? err.message : String(err)));
     return () => {
@@ -71,6 +76,9 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
           case 'done':
             setMessages((m) => (m.some((x) => x.id === e.message.id) ? m : [...m, e.message]));
             setLive(null);
+            break;
+          case 'busy':
+            setPlanBusy(e.busy);
             break;
         }
       }),
@@ -188,7 +196,7 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
               }
             }}
             rows={1}
-            placeholder={running ? 'Working on it…' : 'What should we build?'}
+            placeholder={planBusy ? 'Running the plan…' : running ? 'Working on it…' : 'What should we build?'}
             className="max-h-[168px] min-h-[24px] flex-1 resize-none bg-transparent px-1 py-0.5 text-[13.5px] leading-relaxed text-fg outline-none placeholder:text-fg-3"
             aria-label="Message"
           />
@@ -218,6 +226,19 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
 }
 
 function Message({ m, notes }: { m: ConversationMessage; notes: Note[] }) {
+  if (m.planStep) {
+    return (
+      <button
+        className="flex w-full items-center gap-2 pt-1 text-left text-[11.5px] text-fg-3 hover:text-fg-2"
+        onClick={() => revealArtifact(m.planStep!.planId)}
+        title="Show the plan"
+      >
+        <ListChecks size={12} className="shrink-0 text-accent" />
+        <span className="min-w-0 truncate">{m.text}</span>
+        <span className="h-px flex-1 bg-hairline" />
+      </button>
+    );
+  }
   if (m.role === 'user') {
     return (
       <div className="ml-6 space-y-2 rounded-lg rounded-br-sm bg-s3 px-3 py-2">

@@ -39,6 +39,11 @@ function fake(...scripts: (unknown[] | Error)[]): () => Promise<QueryFn> {
       if (script instanceof Error) throw script;
       for (const m of script ?? []) {
         if ((args.options.abortController as AbortController).signal.aborted) throw new Error('aborted');
+        // A function stands in for the model's tool calls: it changes the board directly.
+        if (typeof m === 'function') {
+          await m();
+          continue;
+        }
         await new Promise((r) => setTimeout(r, 1));
         yield m;
       }
@@ -165,5 +170,92 @@ describe('helpers', () => {
     expect(r).toContain('User: m29');
     expect(r).not.toContain('User: m13');
     expect(recap([])).toBe('');
+  });
+});
+
+describe('plans', () => {
+  const idle = () =>
+    new Promise<void>((resolve) => {
+      const check = () => (events.some((e) => e.type === 'busy' && !e.busy) ? resolve() : setTimeout(check, 2));
+      check();
+    });
+  const frame = { x: 0, y: 0, w: 300, h: 200 };
+  async function setup() {
+    const card = await store.createArtifact(ws, board, { kind: 'html', title: 'Card', source: '<p>one</p>', frame });
+    const plan = await store.createArtifact(ws, board, { kind: 'plan', title: 'Plan', source: JSON.stringify({ goal: 'G', steps: ['Change card', 'Add chart'] }), frame });
+    return { card, plan };
+  }
+
+  it('runs each step as its own turn, recording what changed, and can undo a step', async () => {
+    const { card, plan } = await setup();
+    let chartId = '';
+    const r = runner(
+      fake(
+        [init('s1'), () => store.updateArtifactSource(ws, board, card.id, '<p>two</p>'), text('Changed the card. More detail.'), ok],
+        [async () => void (chartId = (await store.createArtifact(ws, board, { kind: 'markdown', title: 'Chart', source: '# c', frame })).id), text('Added it.'), ok],
+      ),
+    );
+    await r.runPlan(ws, board, plan.id);
+    expect(r.isRunning(ws, board)).toBe(true);
+    await idle();
+
+    expect(calls[0].prompt).toContain('[Plan step]');
+    expect(calls[0].prompt).toContain('Do step 1 now: Change card');
+    expect(calls[1].prompt).toContain('[✓] 1. Change card (s1) — Changed the card.');
+    const { run } = await store.readPlan(ws, board, plan.id);
+    expect(run.state).toBe('done');
+    expect(run.steps.s1).toMatchObject({ status: 'done', summary: 'Changed the card.', changes: [{ artifactId: card.id, from: 1, to: 2 }] });
+    expect(run.steps.s2).toMatchObject({ status: 'done', changes: [{ artifactId: chartId, from: 0, to: 1 }] });
+    const conv = await store.readConversation(ws, board);
+    expect(conv.messages.filter((m) => m.planStep).map((m) => m.text)).toEqual(['Step 1 of 2: Change card', 'Step 2 of 2: Add chart']);
+
+    await r.undoStep(ws, board, plan.id, 's1');
+    const after = await store.readArtifactSource(ws, board, card.id);
+    expect(after).toMatchObject({ source: '<p>one</p>', artifact: { version: 3 } });
+    await r.undoStep(ws, board, plan.id, 's2');
+    expect((await store.getBoard(ws, board)).artifacts.map((a) => a.id)).not.toContain(chartId);
+    const undone = await store.readPlan(ws, board, plan.id);
+    expect(undone.run).toMatchObject({ state: 'paused', steps: { s1: { status: 'todo' }, s2: { status: 'todo' } } });
+  });
+
+  it('pauses after the current step, and keeps chat waiting meanwhile', async () => {
+    const { plan } = await setup();
+    const r = runner(fake([init('s1'), text('One.'), ok], [text('Two.'), ok]));
+    await r.runPlan(ws, board, plan.id);
+    await expect(r.send(ws, board, 'hi')).rejects.toBeInstanceOf(BusyError);
+    await r.pausePlan(ws, board);
+    await idle();
+    const { run } = await store.readPlan(ws, board, plan.id);
+    expect(run).toMatchObject({ state: 'paused', steps: { s1: { status: 'done' } } });
+    expect(run.pausing).toBeUndefined();
+    expect(calls).toHaveLength(1);
+  });
+
+  it('stops on a failed step and retries it on the next run', async () => {
+    const { plan } = await setup();
+    const r = runner(fake(new Error('boom'), [init('s1'), text('Fixed.'), ok], [text('Two.'), ok]));
+    await r.runPlan(ws, board, plan.id);
+    await idle();
+    let { run } = await store.readPlan(ws, board, plan.id);
+    expect(run).toMatchObject({ state: 'paused', steps: { s1: { status: 'failed', summary: 'boom' } } });
+    expect(calls).toHaveLength(1);
+
+    events = [];
+    await r.runPlan(ws, board, plan.id);
+    await idle();
+    ({ run } = await store.readPlan(ws, board, plan.id));
+    expect(run.state).toBe('done');
+    expect(run.steps.s1.status).toBe('done');
+  });
+
+  it('skips steps the user struck out', async () => {
+    const { plan } = await setup();
+    await store.setPlanStep(ws, board, plan.id, 's1', 'skipped');
+    const r = runner(fake([init('s1'), text('Two.'), ok]));
+    await r.runPlan(ws, board, plan.id);
+    await idle();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].prompt).toContain('[–] 1. Change card');
+    expect((await store.readPlan(ws, board, plan.id)).run.state).toBe('done');
   });
 });

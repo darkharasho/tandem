@@ -157,3 +157,34 @@ describe('notes', () => {
   });
 });
 
+
+describe('plan tools', () => {
+  it('proposes a plan, records step outcomes and queues a run', async () => {
+    const started: string[] = [];
+    const t = new CanvasTools(store, ws, board, {
+      activity: () => {},
+      artifact: (op, a) => events.push(`${op}:${a.id}:${a.plan?.state}`),
+      removed: () => {},
+      note: () => {},
+      startPlan: (id) => started.push(id),
+    });
+    const res = await t.proposePlan({ title: 'Plan: thing', goal: 'Do it', steps: [{ title: 'One' }, { title: 'Two', detail: 'more' }] });
+    expect(res).toContain('Step ids: 1. s1, 2. s2');
+    const id = idOf(res);
+    expect(events).toContain(`created:${id}:draft`);
+    expect(await t.list()).toContain('(plan, v1)');
+
+    await expect(t.updatePlanStep({ plan_id: id, step_id: 'nope', status: 'done', summary: 'x' })).rejects.toThrow(/No step "nope"/);
+    await t.updatePlanStep({ plan_id: id, step_id: 's1', status: 'done', summary: 'Made one' });
+    expect((await store.readPlan(ws, board, id)).run.steps.s1).toMatchObject({ status: 'done', summary: 'Made one' });
+
+    await t.startPlan(id);
+    expect(started).toEqual([id]);
+    // A plan step's tools have no startPlan.
+    await expect(tools.startPlan(id)).rejects.toThrow(/conversation turn/);
+  });
+
+  it('rejects malformed plan sources', async () => {
+    await expect(tools.create({ kind: 'plan', title: 'P', source: '{"steps": []}' })).rejects.toThrow(/Invalid plan/);
+  });
+});

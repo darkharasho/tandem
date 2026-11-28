@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Code2, FileText, Maximize2, Network, RotateCw, Trash2, Workflow, Zap } from 'lucide-react';
+import { AlertTriangle, Code2, FileText, ListChecks, Maximize2, Network, RotateCw, Trash2, Workflow, Zap } from 'lucide-react';
 import type { Artifact, ArtifactKind, Frame, LocatedAnchor, Note, PickedAnchor } from '../../../shared/types';
 import { anchorLabel, locateInBody, pickInBody } from '../../lib/anchors';
 import { notes as noteStore, useNotes } from '../../lib/notesStore';
@@ -10,6 +10,7 @@ import { DiagramArtifact } from './DiagramArtifact';
 import { HtmlArtifact, type CanvasWheel } from './HtmlArtifact';
 import { MarkdownArtifact } from './MarkdownArtifact';
 import { MermaidArtifact } from './MermaidArtifact';
+import { PlanArtifact } from './PlanArtifact';
 
 export const HEADER_H = 32;
 /** Card chrome around the body: the header plus the 1px top and bottom borders. */
@@ -43,6 +44,8 @@ interface Props {
   /** Placing a note: the next click on the card pins one. */
   placing: boolean;
   onError(err: unknown): void;
+  /** A card's own edit came back from the store (plans). */
+  onUpdate(a: Artifact): void;
 }
 
 const KIND_ICON: Record<ArtifactKind, ReactNode> = {
@@ -50,6 +53,7 @@ const KIND_ICON: Record<ArtifactKind, ReactNode> = {
   markdown: <FileText size={13} />,
   mermaid: <Workflow size={13} />,
   diagram: <Network size={13} />,
+  plan: <ListChecks size={13} />,
 };
 
 export const ArtifactCard = memo(function ArtifactCard(p: Props) {
@@ -187,7 +191,7 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
         {a.version > 1 && <span className="font-mono text-[10px] text-fg-3">v{a.version}</span>}
 
         <div className="flex items-center" onPointerDown={(e) => e.stopPropagation()}>
-          {(a.kind === 'html' || a.kind === 'diagram') && (
+          {(a.kind === 'html' || a.kind === 'diagram' || a.kind === 'plan') && (
             <HeaderButton label="Fit to content" onClick={() => contentSize.current && p.onFit(a.id, contentSize.current, 'exact')}>
               <Maximize2 size={12} />
             </HeaderButton>
@@ -250,6 +254,16 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
             artifact={a}
             source={source}
             onContentSize={onContent}
+          />
+        ) : a.kind === 'plan' ? (
+          <PlanArtifact
+            workspaceId={p.workspaceId}
+            boardId={p.boardId}
+            artifact={a}
+            source={source}
+            onContentSize={onContent}
+            onUpdate={p.onUpdate}
+            onError={p.onError}
           />
         ) : (
           <MermaidArtifact source={source} />

@@ -1,5 +1,7 @@
 import { DIRECTIONS, ICON_NAMES, SHAPES, TONES } from '../../../shared/diagram';
 import { CDN_ALLOWLIST } from '../artifactDocument';
+import { stepRun } from '../../../shared/plan';
+import type { Artifact, PlanDoc, PlanRun, PlanStep } from '../../../shared/types';
 
 // Kept stable across turns and boards (no dates, ids or board state) so the
 // prompt prefix caches; per-turn board state goes in the user message instead.
@@ -15,6 +17,10 @@ export const SYSTEM_PROMPT = `You are the AI half of Tandem, a canvas-first work
 
 ## Notes
 The user can pin notes to a spot in an artifact (an element, a diagram node, or the whole card). When a message comes with [Notes to address], act on each one, then call resolve_note for it with a short summary of what changed. If a note can't be done or needs a decision, leave it open and say why in your reply. Notes are anchored by element selector and nearby text, so use those to find the spot in the source; the selector may be stale if the artifact changed since, so trust the quoted text over it. Don't resolve notes you weren't asked about.
+
+## Plans
+For larger or multi-part work (several artifacts, or one big build with distinct stages), or when the user asks for a plan, call propose_plan with 3–8 concrete steps and stop there: don't start building. Each step should produce or change something visible on the board. The user reviews the plan on its card (they can edit, reorder and skip steps) and approves it; Tandem then runs it one step per turn. If the user tells you in chat to go ahead with a plan, call start_plan. Small requests don't need a plan.
+When a message begins with [Plan step], do that step only (later steps get their own turns), then call update_plan_step with status "done" and a few words on what changed, or "failed" with the reason if you couldn't do it. Reply with one short sentence.
 
 ## Artifact kinds
 **html**: interactive tools, mockups, calculators, simulations, dashboards, small games, data views.
@@ -46,6 +52,8 @@ The user can pin notes to a spot in an artifact (an element, a diagram node, or 
 - icon (card-like shapes): ${ICON_NAMES.join(', ')}.
 - Use shapes and tones to carry meaning (decisions as diamonds, stores as cylinders, people as person, side remarks as note) and be consistent within a diagram. Keep labels short (under ~24 characters) and put detail in "sub". Group related nodes. Aim for clarity over completeness: around 25 nodes at most; split bigger systems into several diagrams.
 
+**plan**: made with propose_plan, not create_artifact. Its source is JSON: {"goal": "...", "steps": [{"id": "s1", "title": "...", "detail": "..."}]}; keep step ids when revising it.
+
 **markdown**: notes, briefs, checklists, comparison tables, decisions. GitHub-flavoured; raw HTML is not rendered.
 
 **mermaid**: diagram types the diagram kind doesn't cover, such as sequence, gantt, class, ER, timeline, mindmap. Use the diagram kind for flowcharts.
@@ -54,11 +62,11 @@ The user can pin notes to a spot in an artifact (an element, a diagram node, or 
 /** Per-turn context, prepended to the user's message. */
 export function boardNote(
   boardName: string,
-  artifacts: { id: string; kind: string; title: string; version: number }[],
+  artifacts: { id: string; kind: string; title: string; version: number; plan?: PlanRun }[],
   openNotes = 0,
 ): string {
   const list = artifacts.length
-    ? artifacts.map((a) => `${a.id} (${a.kind}, v${a.version}) "${a.title}"`).join('; ')
+    ? artifacts.map((a) => `${a.id} (${a.kind}${a.plan ? ` ${a.plan.state}` : ''}, v${a.version}) "${a.title}"`).join('; ')
     : 'empty';
   const notes = openNotes ? ` (${openNotes} open note${openNotes === 1 ? '' : 's'}; list_notes shows them)` : '';
   return `[Board "${boardName}": ${list}${notes}]`;
@@ -67,4 +75,22 @@ export function boardNote(
 /** The notes a user sent with their message. */
 export function notesBlock(lines: string[]): string {
   return lines.length ? `[Notes to address]\n${lines.join('\n')}\n[End of notes]\n\n` : '';
+}
+
+const MARK = { todo: ' ', running: '→', done: '✓', failed: '✗', skipped: '–' } as const;
+
+/** The instruction for one plan step: the whole plan for context, then the step. */
+export function planStepPrompt(plan: Pick<Artifact, 'id' | 'title'>, doc: PlanDoc, run: PlanRun, step: PlanStep, n: number): string {
+  const lines = doc.steps.map((s, i) => {
+    const st = s.id === step.id ? { status: 'running' as const } : stepRun(run, s.id);
+    const summary = st.summary && st.status !== 'running' ? ` — ${st.summary}` : '';
+    return `[${MARK[st.status]}] ${i + 1}. ${s.title} (${s.id})${summary}`;
+  });
+  return [
+    `[Plan step] Plan ${plan.id} "${plan.title}"${doc.goal ? `. Goal: ${doc.goal}` : ''}`,
+    ...lines,
+    '',
+    `Do step ${n} now: ${step.title}${step.detail ? `\n${step.detail}` : ''}`,
+    `When it's done, call update_plan_step with plan_id "${plan.id}" and step_id "${step.id}".`,
+  ].join('\n');
 }

@@ -284,3 +284,27 @@ describe('conversation', () => {
     expect(await store.readConversation(ws.id, board)).toEqual({ messages: [] });
   });
 });
+
+describe('plans in the store', () => {
+  it('normalises plan sources, starts as a draft, and edits in place', async () => {
+    const s = new WorkspaceStore(await fs.mkdtemp(path.join(os.tmpdir(), 'tandem-plan-')));
+    const w = await s.create('W');
+    const b = w.boards[0].id;
+    const frame = { x: 0, y: 0, w: 300, h: 200 };
+    await expect(s.createArtifact(w.id, b, { kind: 'plan', title: 'P', source: 'x', frame })).rejects.toThrow(/Invalid plan/);
+    const p = await s.createArtifact(w.id, b, { kind: 'plan', title: 'P', source: '["a","b"]', frame });
+    expect(p.plan).toEqual({ state: 'draft', steps: {} });
+    expect(JSON.parse((await s.readArtifactSource(w.id, b, p.id)).source).steps[1]).toEqual({ id: 's2', title: 'b' });
+
+    const edited = await s.editPlan(w.id, b, p.id, { steps: [{ id: 's2', title: 'b!' }, { id: '', title: 'new' }] });
+    expect(edited.version).toBe(1);
+    expect((await s.readPlan(w.id, b, p.id)).plan.steps).toEqual([{ id: 's2', title: 'b!' }, { id: 's1', title: 'new' }]);
+
+    await s.setPlanStep(w.id, b, p.id, 's2', 'skipped');
+    expect((await s.readPlan(w.id, b, p.id)).run.steps.s2.status).toBe('skipped');
+    // s2 is gone from the plan but its status is remembered, so a new step doesn't inherit it.
+    await s.editPlan(w.id, b, p.id, { steps: [{ id: 's1', title: 'new' }, { id: '', title: 'newer' }] });
+    expect((await s.readPlan(w.id, b, p.id)).plan.steps.map((x) => x.id)).toEqual(['s1', 's3']);
+    await expect(s.setPlanStep(w.id, b, p.id, 'zz', 'skipped')).rejects.toThrow(/not found/);
+  });
+});

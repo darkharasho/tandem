@@ -11,7 +11,7 @@ import {
   errorDocument,
   parseArtifactUrl,
 } from './services/artifactDocument';
-import type { Frame, NewArtifact, Viewport, NewNote, NotePatch } from '../shared/types';
+import type { Frame, NewArtifact, Viewport, NewNote, NotePatch, PlanDoc } from '../shared/types';
 import type { DiagramLayout } from '../shared/diagram';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -182,6 +182,13 @@ function registerIpc() {
   handle('notes:create', (ws: string, board: string, input: NewNote) => store.createNote(ws, board, input));
   handle('notes:update', (ws: string, board: string, id: string, patch: NotePatch) => store.updateNote(ws, board, id, patch));
   handle('notes:remove', (ws: string, board: string, id: string) => store.removeNote(ws, board, id));
+  handle('plans:edit', (ws: string, board: string, id: string, doc: PlanDoc) => store.editPlan(ws, board, id, doc));
+  handle('plans:setStep', (ws: string, board: string, id: string, stepId: string, status: 'todo' | 'skipped') =>
+    store.setPlanStep(ws, board, id, stepId, status),
+  );
+  handle('plans:run', (ws: string, board: string, id: string) => agent.runPlan(ws, board, id));
+  handle('plans:pause', (ws: string, board: string) => agent.pausePlan(ws, board));
+  handle('plans:undoStep', (ws: string, board: string, id: string, stepId: string) => agent.undoStep(ws, board, id, stepId));
   handle('agent:stop', (ws: string, board: string) => agent.stop(ws, board));
   handle('agent:running', (ws: string, board: string) => agent.isRunning(ws, board));
   handle('agent:reset', (ws: string, board: string) => agent.reset(ws, board));

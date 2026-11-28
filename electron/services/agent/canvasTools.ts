@@ -3,6 +3,7 @@
 
 import { ARTIFACT_EXT, type ActivityItem, type Artifact, type ArtifactKind, type Frame, type Note } from '../../../shared/types';
 import { parseDiagram } from '../../../shared/diagram';
+import { parsePlan, serializePlan, stepRun } from '../../../shared/plan';
 import { CDN_ALLOWLIST } from '../artifactDocument';
 import type { WorkspaceStore } from '../workspaceStore';
 
@@ -14,6 +15,8 @@ export interface CanvasEvents {
   artifact(op: 'created' | 'updated', artifact: Artifact): void;
   removed(ids: string[]): void;
   note(note: Note): void;
+  /** The model asked for a plan to run once this reply ends. */
+  startPlan?(planId: string): void;
 }
 
 /** One note as the model sees it: where it's pinned and what it says. */
@@ -35,6 +38,7 @@ const DEFAULT_SIZE: Record<ArtifactKind, { w: number; h: number }> = {
   markdown: { w: 440, h: 380 },
   mermaid: { w: 560, h: 400 },
   diagram: { w: 760, h: 440 },
+  plan: { w: 460, h: 420 },
 };
 const GAP = 64;
 const ORIGIN = { x: 80, y: 80 };
@@ -73,6 +77,10 @@ function validate(kind: ArtifactKind, source: string): string[] {
     return r.warnings;
   }
   if (kind === 'html') return htmlWarnings(source);
+  if (kind === 'plan') {
+    const r = parsePlan(source);
+    if (r.error !== undefined) throw new ToolError(`Invalid plan: ${r.error}`);
+  }
   return [];
 }
 
@@ -193,6 +201,46 @@ export class CanvasTools {
     const note = await this.store.updateNote(this.workspaceId, this.boardId, id, { status: 'addressed', resolution: summary });
     this.events.note(note);
     return `Marked ${id} addressed.`;
+  }
+
+  /** A plan card, waiting for the user to review and approve it. */
+  async proposePlan(input: { title: string; goal?: string; steps: { title: string; detail?: string }[] }): Promise<string> {
+    const source = serializePlan({ ...(input.goal ? { goal: input.goal } : {}), steps: input.steps.map((s) => ({ id: '', ...s })) });
+    const r = parsePlan(source);
+    if (r.error !== undefined) throw new ToolError(`Invalid plan: ${r.error}`);
+    const result = await this.create({ kind: 'plan', title: input.title, source: serializePlan(r.plan) });
+    const ids = r.plan.steps.map((s, i) => `${i + 1}. ${s.id}`).join(', ');
+    return `${result}\nStep ids: ${ids}. The user will review it on the board; it runs when they approve it.`;
+  }
+
+  private async plan(id: string) {
+    const a = await this.find(id);
+    if (a.kind !== 'plan') throw new ToolError(`${id} is a ${a.kind}, not a plan`);
+    return this.store.readPlan(this.workspaceId, this.boardId, id);
+  }
+
+  /** Records a step's outcome. During a run, Tandem moves on to the next step after this turn. */
+  async updatePlanStep(input: { plan_id: string; step_id: string; status: 'done' | 'failed' | 'skipped'; summary: string }): Promise<string> {
+    const { plan } = await this.plan(input.plan_id);
+    const step = plan.steps.find((s) => s.id === input.step_id);
+    if (!step) throw new ToolError(`No step "${input.step_id}". Steps: ${plan.steps.map((s) => s.id).join(', ')}`);
+    if (!input.summary.trim()) throw new ToolError('summary is empty; say in a few words what you did');
+    const a = await this.store.updatePlanRun(this.workspaceId, this.boardId, input.plan_id, (run) => {
+      run.steps[step.id] = { ...stepRun(run, step.id), status: input.status, summary: input.summary.trim(), finishedAt: new Date().toISOString() };
+      return run;
+    });
+    this.events.artifact('updated', a);
+    return `Step "${step.title}" marked ${input.status}.`;
+  }
+
+  /** Queues the plan to run after this reply. */
+  async startPlan(id: string): Promise<string> {
+    const { plan, run } = await this.plan(id);
+    if (run.state === 'running') throw new ToolError('That plan is already running.');
+    if (!plan.steps.some((s) => ['todo', 'failed'].includes(stepRun(run, s.id).status))) throw new ToolError('Every step of that plan is already done or skipped.');
+    if (!this.events.startPlan) throw new ToolError('Plans can only be started from a conversation turn.');
+    this.events.startPlan(id);
+    return 'The plan will start as soon as this reply ends. Reply with one short sentence and stop; don\'t do any of its steps now.';
   }
 
   async remove(ids: string[]): Promise<string> {

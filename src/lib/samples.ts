@@ -122,4 +122,22 @@ A quick brief to react to.
   S-->>A: Magic link sent
   A-->>U: Check your inbox`,
   },
+  {
+    kind: 'plan',
+    label: 'Plan',
+    title: 'Plan: landing page',
+    size: { w: 460, h: 360 },
+    source: JSON.stringify(
+      {
+        goal: 'A landing page for the beta, with a sign-up form that checks emails.',
+        steps: [
+          { title: 'Sketch the page layout', detail: 'Hero, three feature blurbs, sign-up, footer.' },
+          { title: 'Build the sign-up form', detail: 'Email field with inline validation and a success state.' },
+          { title: 'Write the copy' },
+        ],
+      },
+      null,
+      2,
+    ),
+  },
 ];

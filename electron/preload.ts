@@ -39,6 +39,13 @@ const api: TandemApi = {
       return () => ipcRenderer.removeListener('agent:event', listener);
     },
   },
+  plans: {
+    edit: (ws, board, id, doc) => call('plans:edit', ws, board, id, doc),
+    setStep: (ws, board, id, stepId, status) => call('plans:setStep', ws, board, id, stepId, status),
+    run: (ws, board, id) => call('plans:run', ws, board, id),
+    pause: (ws, board) => call('plans:pause', ws, board),
+    undoStep: (ws, board, id, stepId) => call('plans:undoStep', ws, board, id, stepId),
+  },
   notes: {
     create: (ws, board, input) => call('notes:create', ws, board, input),
     update: (ws, board, id, patch) => call('notes:update', ws, board, id, patch),

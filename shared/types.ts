@@ -43,9 +43,9 @@ export interface Board {
   notes: Note[];
 }
 
-export type ArtifactKind = 'html' | 'markdown' | 'mermaid' | 'diagram';
+export type ArtifactKind = 'html' | 'markdown' | 'mermaid' | 'diagram' | 'plan';
 
-export const ARTIFACT_EXT: Record<ArtifactKind, string> = { html: 'html', markdown: 'md', mermaid: 'mmd', diagram: 'json' };
+export const ARTIFACT_EXT: Record<ArtifactKind, string> = { html: 'html', markdown: 'md', mermaid: 'mmd', diagram: 'json', plan: 'json' };
 
 /** Position and size in world (canvas) coordinates. */
 export interface Frame {
@@ -66,6 +66,8 @@ export interface Artifact extends Frame {
   version: number;
   createdAt: string;
   updatedAt: string;
+  /** Plans only: how far the run has got. Not versioned (it isn't content). */
+  plan?: PlanRun;
 }
 
 export interface NewArtifact {
@@ -146,6 +148,49 @@ export interface NotePatch {
   resolution?: string;
 }
 
+// ── Plans ─────────────────────────────────────────────────────────────────
+
+/** A plan's content (its versioned source, as JSON). Step ids stay stable across edits. */
+export interface PlanStep {
+  id: string;
+  title: string;
+  detail?: string;
+}
+
+export interface PlanDoc {
+  goal?: string;
+  steps: PlanStep[];
+}
+
+export type StepStatus = 'todo' | 'running' | 'done' | 'failed' | 'skipped';
+
+/** One artifact a step changed: from version `from` (0 = the step created it) to `to`. */
+export interface StepChange {
+  artifactId: string;
+  title: string;
+  from: number;
+  to: number;
+}
+
+export interface StepRun {
+  status: StepStatus;
+  /** What the AI did (or why it failed), shown under the step. */
+  summary?: string;
+  changes?: StepChange[];
+  finishedAt?: string;
+}
+
+/** draft: waiting for approval. paused: stopped part-way (or a step failed). */
+export type PlanState = 'draft' | 'running' | 'paused' | 'done';
+
+export interface PlanRun {
+  state: PlanState;
+  /** Pause asked for: the run stops after the current step. */
+  pausing?: boolean;
+  /** Keyed by step id; a step with no entry is todo. */
+  steps: Record<string, StepRun>;
+}
+
 // ── Conversation with the agent ───────────────────────────────────────────
 
 /** Something the agent did to the board during a turn, shown as a chip in the rail. */
@@ -167,6 +212,8 @@ export interface ConversationMessage {
   stopped?: boolean;
   /** Notes sent along with a user message. */
   noteIds?: string[];
+  /** Set on the message that starts a plan step (written by Tandem, not typed). */
+  planStep?: { planId: string; stepId: string; n: number; total: number };
 }
 
 /** One board's conversation, kept in boards/<id>/conversation.json. */
@@ -184,6 +231,7 @@ export type AgentEvent = { workspaceId: string; boardId: string } & (
   | { type: 'artifact'; op: 'created' | 'updated'; artifact: Artifact }
   | { type: 'removed'; ids: string[] }
   | { type: 'note'; note: Note }
+  | { type: 'busy'; busy: boolean }
   | { type: 'done'; message: ConversationMessage }
 );
 
@@ -214,6 +262,18 @@ export interface TandemApi {
     /** Forgets the history and starts a fresh session. */
     reset(workspaceId: string, boardId: string): Promise<void>;
     onEvent(cb: (e: AgentEvent) => void): () => void;
+  };
+  plans: {
+    /** Replaces the plan's steps (the user's edits; amends the latest version). */
+    edit(workspaceId: string, boardId: string, planId: string, doc: PlanDoc): Promise<Artifact>;
+    /** Skip a step, or put it back to do. */
+    setStep(workspaceId: string, boardId: string, planId: string, stepId: string, status: 'todo' | 'skipped'): Promise<Artifact>;
+    /** Approves and runs the plan from its first step still to do. Rejects if the board is busy. */
+    run(workspaceId: string, boardId: string, planId: string): Promise<void>;
+    /** Stop after the current step. (agent.stop stops at once.) */
+    pause(workspaceId: string, boardId: string): Promise<void>;
+    /** Puts back the artifacts a step changed, and marks it to do again. */
+    undoStep(workspaceId: string, boardId: string, planId: string, stepId: string): Promise<void>;
   };
   notes: {
     create(workspaceId: string, boardId: string, input: NewNote): Promise<Note>;
