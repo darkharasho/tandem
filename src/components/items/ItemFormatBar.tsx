@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Circle, Diamond, Square } from 'lucide-react';
 import type { ItemPatch, ShapeItem, ShapeType, StickyItem } from '../../../shared/types';
 import { ITEM_COLORS, SHAPE_TYPES } from '../../../shared/types';
+import { SHAPE_FILL } from './ShapeView';
 import { STICKY_FILL } from './StickyView';
 
 const SHAPE_ICON: Record<ShapeType, ReactNode> = {
@@ -36,7 +37,7 @@ export function ItemFormatBar({ item, onChange }: Props) {
         <button
           key={c}
           className={`h-5 w-5 rounded-full border ${item.color === c ? 'border-fg ring-2 ring-accent/60' : 'border-black/20 hover:scale-110'}`}
-          style={{ background: STICKY_FILL[c] }}
+          style={{ background: (item.type === 'shape' ? SHAPE_FILL : STICKY_FILL)[c] }}
           title={c[0].toUpperCase() + c.slice(1)}
           aria-label={`Colour ${c}`}
           aria-pressed={item.color === c}

@@ -47,7 +47,7 @@ import {
   type VersionInfo,
   type VersionOrigin,
 } from '../../shared/types';
-import { ITEM_MIN, STICKY_MIN, arrowPoints, boxOf, isFramed, resolveEnd } from '../../shared/items';
+import { ITEM_MIN, MAX_ITEM_TEXT, STICKY_MIN, arrowPoints, boxOf, isFramed, resolveEnd } from '../../shared/items';
 import { cleanLayout, type DiagramLayout } from '../../shared/diagram';
 import { cleanRun, newRun, parsePlan, serializePlan } from '../../shared/plan';
 import type { PlanDoc, PlanRun } from '../../shared/types';
@@ -131,7 +131,6 @@ function clip(v: unknown, max: number): string | undefined {
 }
 
 const MAX_ITEMS = 500;
-const MAX_ITEM_TEXT = 2000;
 
 function cleanItemText(v: unknown): string {
   if (v === undefined) return '';

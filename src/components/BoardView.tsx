@@ -16,6 +16,7 @@ const api = window.tandem;
 const DRAG_SLOP = 3;
 const ORDER_SAVE_MS = 400;
 const STICKY_SIZE = { w: 200, h: 200 };
+const SHAPE_SIZE = { w: 160, h: 100 };
 
 /** Swaps in the given items by id; with `add`, ones not on the list are appended. */
 function mergeItems(list: BoardItem[], updates: BoardItem[], add = false): BoardItem[] {
@@ -65,6 +66,8 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
   const [selection, setSelection] = useState<string[]>([]);
   // The sticky being typed in. Editing ends once it isn't selected (another press, deleted…).
   const [editingId, setEditingId] = useState<string | null>(null);
+  // The box being dragged out with the Shape tool, in world coordinates.
+  const [drawing, setDrawing] = useState<Frame | null>(null);
   useEffect(() => {
     if (editingId && !selection.includes(editingId)) setEditingId(null);
   }, [editingId, selection]);
@@ -152,6 +155,56 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
     } catch (err) {
       onError(err);
     }
+  };
+
+  /** The Shape tool's click or drag: a shape of the toolbar's type, selected and open for typing. */
+  const placeShape = async (frame: Frame) => {
+    tools.set('select');
+    try {
+      const s = await api.items.create(workspaceId, board.id, { type: 'shape', shape: tools.get().shape, color: 'blue', frame });
+      onBoardChange((b) => (b.items.some((i) => i.id === s.id) ? b : { ...b, items: [...b.items, s] }));
+      setSelection([s.id]);
+      setEditingId(s.id);
+    } catch (err) {
+      onError(err);
+    }
+  };
+
+  /**
+   * Press with the Shape tool on empty canvas: drag to draw (any direction, with a
+   * live outline), or release within the slop for a default-sized shape centred there.
+   */
+  const startShape = (e: React.PointerEvent, from: { x: number; y: number }) => {
+    const sx = e.clientX;
+    const sy = e.clientY;
+    let dragged = false;
+    const boxTo = (ev: PointerEvent): Frame => {
+      const to = controls.current?.clientToWorld(ev.clientX, ev.clientY) ?? from;
+      return {
+        x: Math.round(Math.min(from.x, to.x)),
+        y: Math.round(Math.min(from.y, to.y)),
+        w: Math.round(Math.max(ITEM_MIN.w, Math.abs(to.x - from.x))),
+        h: Math.round(Math.max(ITEM_MIN.h, Math.abs(to.y - from.y))),
+      };
+    };
+    const move = (ev: PointerEvent) => {
+      if (!dragged && Math.hypot(ev.clientX - sx, ev.clientY - sy) < DRAG_SLOP) return;
+      dragged = true;
+      setDrawing(boxTo(ev));
+    };
+    const end = (ev: PointerEvent, commit: boolean) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      setDrawing(null);
+      if (!commit) return;
+      void placeShape(dragged ? boxTo(ev) : placeNew(from, SHAPE_SIZE, 0));
+    };
+    const up = (ev: PointerEvent) => end(ev, true);
+    const cancel = (ev: PointerEvent) => end(ev, false);
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
   };
 
   /** Removes artifacts (to .trash) and items in one go; arrows left dangling come back with free ends. */
@@ -270,6 +323,9 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
         if (e.button === 0 && tools.get().tool === 'sticky' && at) {
           e.preventDefault(); // place, don't pan
           void placeSticky(at);
+        } else if (e.button === 0 && tools.get().tool === 'shape' && at) {
+          e.preventDefault();
+          startShape(e, at);
         }
       }}
       overlay={
@@ -290,6 +346,12 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
         </>
       }
     >
+      {drawing && (
+        <div
+          className="pointer-events-none absolute rounded-sm border-2 border-dashed border-accent bg-accent/10"
+          style={{ left: drawing.x, top: drawing.y, width: drawing.w, height: drawing.h, zIndex: 100000 }}
+        />
+      )}
       <BoardLayer
         workspaceId={workspaceId}
         board={board}
@@ -431,10 +493,10 @@ function BoardLayer({ workspaceId, board, selection, setSelection, onBoardChange
     [onBoardChange, sendItemPatches],
   );
 
-  /** Double-click (or a new sticky) opens a sticky's text; not while picking a note spot. */
+  /** Double-click (or a new sticky or shape) opens its text; not while picking a note spot. */
   const onEditingChange = useCallback(
     (id: string | null) => {
-      if (id && (notes.get().placing || cur.current.board.items.find((i) => i.id === id)?.type !== 'sticky')) return;
+      if (id && (notes.get().placing || cur.current.board.items.find((i) => i.id === id)?.type === 'arrow')) return;
       setEditingId(id);
     },
     [setEditingId],

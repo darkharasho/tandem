@@ -6,6 +6,8 @@ import type { ArrowEnd, BoardItem, Frame, ItemChange, ShapeItem, StickyItem } fr
 /** Smallest sticky, and smallest shape. */
 export const STICKY_MIN = { w: 120, h: 80 } as const;
 export const ITEM_MIN = { w: 60, h: 40 } as const;
+/** The longest text an item holds; the editor cuts at it and the store rejects beyond it. */
+export const MAX_ITEM_TEXT = 2000;
 
 interface Pt {
   x: number;
