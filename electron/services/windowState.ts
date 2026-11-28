@@ -17,13 +17,15 @@ export interface WindowState {
 }
 
 export const FIRST_RUN_FRACTION = 0.92;
+/** Widest first-run shape (≈16:9); on ultrawide screens the window doesn't stretch edge to edge. */
+export const MAX_ASPECT = 1.8;
 export const MIN_W = 900;
 export const MIN_H = 600;
 
-/** Centred window covering `fraction` of the work area. */
+/** Centred window: `fraction` of the work-area height, width capped at MAX_ASPECT × height. */
 export function defaultBounds(workArea: Rect, fraction = FIRST_RUN_FRACTION): Rect {
-  const width = Math.max(MIN_W, Math.round(workArea.width * fraction));
   const height = Math.max(MIN_H, Math.round(workArea.height * fraction));
+  const width = Math.max(MIN_W, Math.round(Math.min(workArea.width * fraction, height * MAX_ASPECT)));
   return {
     width: Math.min(width, workArea.width),
     height: Math.min(height, workArea.height),

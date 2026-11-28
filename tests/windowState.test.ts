@@ -9,8 +9,12 @@ const tmp: string[] = [];
 afterEach(() => tmp.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
 
 describe('window state', () => {
-  it('opens large and centred on first run', () => {
-    expect(defaultBounds(area)).toEqual({ width: 2355, height: 1288, x: 103, y: 56 });
+  it('opens tall and centred, roughly 16:9 on wide screens', () => {
+    expect(defaultBounds(area)).toEqual({ width: 2318, height: 1288, x: 121, y: 56 });
+    // The ultrawide this was tuned on: close to the hand-picked 2304×1284.
+    expect(defaultBounds({ x: 0, y: 0, width: 3440, height: 1396 })).toMatchObject({ width: 2311, height: 1284 });
+    // A normal 16:9 screen ends up nearly full-size.
+    expect(defaultBounds({ x: 0, y: 0, width: 1920, height: 1040 })).toMatchObject({ width: 1723, height: 957 });
   });
 
   it('respects the work-area offset and never exceeds it', () => {
