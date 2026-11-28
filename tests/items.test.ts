@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrowPoints, describeItem, diffItems, freeEnds, mergeItemChanges, mergeItemReply, nearestTo, resolveEnd } from '../shared/items';
+import { arrowPoints, cleanEditorText, describeItem, diffItems, freeEnds, mergeItemChanges, mergeItemReply, nearestTo, resolveEnd } from '../shared/items';
 import type { ArrowItem, Frame, StickyItem } from '../shared/types';
 
 const sticky = (id: string, text = 'hi', updatedAt = 't1'): StickyItem => ({
@@ -140,5 +140,22 @@ describe('describeItem', () => {
   it('marks done items, with the resolution when there is one', () => {
     expect(describeItem({ ...sticky('s1', 'yo'), done: true }, ctx)).toMatch(/: "yo" \[done\]$/);
     expect(describeItem({ ...sticky('s1', 'yo'), done: true, resolution: 'bigger' }, ctx)).toMatch(/\[done: bigger\]$/);
+  });
+});
+
+describe('cleanEditorText', () => {
+  it('keeps one intentional line break from a single Enter', () => {
+    expect(cleanEditorText('a\n\n')).toBe('a\n');
+  });
+  it('drops the lone trailing newline of a <br> placeholder', () => {
+    expect(cleanEditorText('a\n')).toBe('a');
+  });
+  it('collapses newline-only text to empty', () => {
+    expect(cleanEditorText('\n')).toBe('');
+    expect(cleanEditorText('\n\n')).toBe('');
+    expect(cleanEditorText('')).toBe('');
+  });
+  it('keeps internal newlines', () => {
+    expect(cleanEditorText('a\nb')).toBe('a\nb');
   });
 });

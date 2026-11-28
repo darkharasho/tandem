@@ -9,6 +9,16 @@ export const ITEM_MIN = { w: 60, h: 40 } as const;
 /** The longest text an item holds; the editor cuts at it and the store rejects beyond it. */
 export const MAX_ITEM_TEXT = 2000;
 
+/**
+ * Normalises text read from a contentEditable's innerText: drops the single
+ * trailing newline a trailing <br> adds, and turns a result of only newlines
+ * into "". One Enter at the end of "a" reads "a\n\n" and is kept as "a\n".
+ */
+export function cleanEditorText(raw: string): string {
+  const text = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
+  return /^\n*$/.test(text) ? '' : text;
+}
+
 interface Pt {
   x: number;
   y: number;

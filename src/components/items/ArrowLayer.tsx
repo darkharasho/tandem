@@ -127,7 +127,7 @@ export function ArrowLayer({ arrows, lookup, selection, draft, endDrag, editingI
         return (
           <div
             key={arrow.id}
-            className="pointer-events-auto absolute"
+            className="pointer-events-auto absolute w-max max-w-[240px]"
             style={{ left: (a.x + b.x) / 2, top: (a.y + b.y) / 2, zIndex: editing ? TOP_Z : 0, transform: 'translate(-50%, -50%)' }}
             onPointerDown={(e) => onSelect(e, arrow.id)}
             onDoubleClick={() => onEditingChange(arrow.id)}

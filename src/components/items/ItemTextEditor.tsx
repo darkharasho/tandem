@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { Check } from 'lucide-react';
-import { MAX_ITEM_TEXT } from '../../../shared/items';
+import { cleanEditorText, MAX_ITEM_TEXT } from '../../../shared/items';
 import type { Edge } from '../../lib/frames';
 
 const SAVE_MS = 500;
@@ -87,7 +87,7 @@ export function ItemTextEditor({ id, text, onSave, onEnd, className, fit }: Prop
         document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
       }}
       onInput={(e) => {
-        latest.current = e.currentTarget.innerText.slice(0, MAX_ITEM_TEXT);
+        latest.current = cleanEditorText(e.currentTarget.innerText).slice(0, MAX_ITEM_TEXT);
         fitCb.current?.(e.currentTarget);
         clearTimeout(timer.current);
         timer.current = setTimeout(save, SAVE_MS);
