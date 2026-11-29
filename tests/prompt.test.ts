@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { itemsBlock } from '../electron/services/agent/prompt';
+import { itemsBlock, planStepPrompt } from '../electron/services/agent/prompt';
 import type { ArrowItem, BoardItem, ShapeItem, StickyItem } from '../shared/types';
 
 const art = { id: 'art_1', title: 'Tip calculator', x: 0, y: 0, w: 400, h: 300 };
@@ -70,5 +70,20 @@ describe('itemsBlock', () => {
     expect(text.length).toBeLessThanOrEqual(200);
     expect(text.startsWith('first second x')).toBe(true);
     expect(text.endsWith('…')).toBe(true);
+  });
+});
+
+describe('planStepPrompt', () => {
+  const plan = { id: 'plan-1', title: 'P' };
+  it('lists the files and checks a step expects, only when it has them', () => {
+    const code = { id: 's1', title: 'Route', files: ['src/a.ts', 'src/b.ts'], checks: ['typecheck'] };
+    const plain = { id: 's2', title: 'Notes' };
+    const doc = { steps: [code, plain] };
+    const run = { state: 'running' as const, steps: {} };
+    const p1 = planStepPrompt(plan, doc, run, code, 1);
+    expect(p1).toContain('Files it expects to touch: src/a.ts, src/b.ts');
+    expect(p1).toContain('Checks that must pass afterwards: typecheck');
+    const p2 = planStepPrompt(plan, doc, run, plain, 2);
+    expect(p2).not.toMatch(/Files it expects|Checks that must/);
   });
 });

@@ -231,6 +231,10 @@ export interface PlanStep {
   id: string;
   title: string;
   detail?: string;
+  /** Project paths the step expects to touch (relative to the folder), shown as chips. */
+  files?: string[];
+  /** Names of the checks that gate the step ("typecheck", "test"); none means all detected checks. */
+  checks?: string[];
 }
 
 export interface PlanDoc {
@@ -248,6 +252,45 @@ export interface StepChange {
   to: number;
 }
 
+export type FileChangeKind = 'added' | 'modified' | 'deleted' | 'renamed';
+
+/** One project file a step's commit changed. */
+export interface StepFile {
+  /** Path relative to the project folder, after the change. */
+  path: string;
+  kind: FileChangeKind;
+  /** Lines added / removed (0 for binary files). */
+  added: number;
+  removed: number;
+  /** Old path, for renames. */
+  from?: string;
+  /** Put back on its own (a revert commit), while the rest of the step stays. */
+  reverted?: boolean;
+}
+
+/** A file's text before and after a step's commit, for the changes card. */
+export interface StepFileDiff {
+  before: string;
+  after: string;
+  /** Binary files have no text to show. */
+  binary?: boolean;
+  /** Either side was cut short for being very large. */
+  truncated?: boolean;
+}
+
+/** queued / running: live while the checks run after a step. */
+export type CheckStatus = 'queued' | 'running' | 'pass' | 'fail' | 'error' | 'skipped';
+
+/** One project check (typecheck, test, lint…) run after a step. */
+export interface CheckResult {
+  name: string;
+  command: string;
+  status: CheckStatus;
+  durationMs?: number;
+  /** Tail of the output, kept for failures so the card and the agent can show it. */
+  output?: string;
+}
+
 export interface StepRun {
   status: StepStatus;
   /** What the AI did (or why it failed), shown under the step. */
@@ -255,16 +298,34 @@ export interface StepRun {
   changes?: StepChange[];
   /** Board items the step added, changed or removed, for undo. */
   itemChanges?: ItemChange[];
+  /** The commit the step landed as, on the plan's branch. */
+  commit?: string;
+  /** Files that commit changed. */
+  files?: StepFile[];
+  /** The latest check run after the step (after any fix attempt). */
+  checks?: CheckResult[];
+  /** How many times failing checks were handed back to the agent. */
+  fixAttempts?: number;
   finishedAt?: string;
 }
 
 /** draft: waiting for approval. paused: stopped part-way (or a step failed). */
 export type PlanState = 'draft' | 'running' | 'paused' | 'done';
 
+/** The git branch a plan runs on, created when the run starts. */
+export interface PlanBranch {
+  name: string;
+  /** Branch it was cut from, and that branch's commit at the time. */
+  base: string;
+  baseCommit: string;
+}
+
 export interface PlanRun {
   state: PlanState;
   /** Pause asked for: the run stops after the current step. */
   pausing?: boolean;
+  /** Set once the run has its own branch (project workspaces that are git repos). */
+  branch?: PlanBranch;
   /** Keyed by step id; a step with no entry is todo. */
   steps: Record<string, StepRun>;
 }
@@ -418,6 +479,10 @@ export interface TandemApi {
     pause(workspaceId: string, boardId: string): Promise<void>;
     /** Puts back the artifacts a step changed, and marks it to do again. */
     undoStep(workspaceId: string, boardId: string, planId: string, stepId: string): Promise<void>;
+    /** One file of a step's commit, before and after. */
+    stepDiff(workspaceId: string, boardId: string, planId: string, stepId: string, path: string): Promise<StepFileDiff>;
+    /** Reverts one file of a step's commit (a new commit), keeping the rest of the step. */
+    revertFile(workspaceId: string, boardId: string, planId: string, stepId: string, path: string): Promise<Artifact>;
   };
   items: {
     create(workspaceId: string, boardId: string, input: NewItem): Promise<BoardItem>;

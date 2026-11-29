@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanRun, firstSentence, mergeChanges, nextStep, parsePlan, progress } from '../shared/plan';
+import { cleanPath, cleanRun, firstSentence, mergeChanges, nextStep, parsePlan, progress, validBranchName } from '../shared/plan';
 
 describe('parsePlan', () => {
   it('accepts strings and objects, keeping good ids and filling the rest', () => {
@@ -16,6 +16,19 @@ describe('parsePlan', () => {
 
   it('takes a bare array of steps', () => {
     expect(parsePlan('["a","b"]').plan!.steps.map((s) => s.id)).toEqual(['s1', 's2']);
+  });
+
+  it('keeps the files and checks a step expects, dropping unsafe or duplicate ones', () => {
+    const r = parsePlan(
+      JSON.stringify({
+        steps: [
+          { title: 'Code', files: ['src/a.ts', './src/a.ts', '/etc/passwd', '../up.ts', 'b\\c.ts', 7, ''], checks: ['typecheck', 'test', 'test', 'rm -rf', ''] },
+          { title: 'Plain', files: 'src/a.ts', checks: [] },
+        ],
+      }),
+    );
+    expect(r.plan!.steps[0]).toEqual({ id: 's1', title: 'Code', files: ['src/a.ts', 'b/c.ts'], checks: ['typecheck', 'test'] });
+    expect(r.plan!.steps[1]).toEqual({ id: 's2', title: 'Plain' });
   });
 
   it('explains what is wrong', () => {
@@ -68,6 +81,64 @@ describe('plan runs', () => {
   it('keeps up to a full board of item changes', () => {
     const itemChanges = Array.from({ length: 500 }, (_, i) => ({ id: `i${i}`, before: null }));
     expect(cleanRun({ steps: { s1: { status: 'done', itemChanges } } }).steps.s1.itemChanges).toHaveLength(500);
+  });
+
+  it('keeps git results: commit, files, checks, fix attempts and the branch', () => {
+    const r = cleanRun({
+      state: 'running',
+      branch: { name: 'tandem/guest-checkout', base: 'main', baseCommit: '47a384c' },
+      steps: {
+        s1: {
+          status: 'done',
+          commit: 'a1f3c2e9',
+          files: [
+            { path: 'src/api/orders.ts', kind: 'modified', added: 5, removed: 2 },
+            { path: 'src/new.ts', kind: 'renamed', added: 0, removed: 0, from: 'src/old.ts' },
+            { path: 'src/x.ts', kind: 'added', added: -3, removed: 1.5, from: 'ignored.ts' },
+            { path: '../escape.ts', kind: 'added', added: 1, removed: 0 },
+            { path: 'src/y.ts', kind: 'exploded', added: 1, removed: 0 },
+          ],
+          checks: [
+            { name: 'test', command: 'npm test', status: 'fail', durationMs: 6400.4, output: 'x'.repeat(5000) + 'FAIL here' },
+            { name: 'lint', command: 'npm run lint', status: 'pass' },
+            { name: 'bad name!', command: 'x', status: 'pass' },
+            { name: 'typecheck', command: '  ', status: 'pass' },
+            { name: 'odd', command: 'x', status: 'meh' },
+          ],
+          fixAttempts: 1,
+        },
+        s2: { status: 'todo', commit: 'not-a-sha', fixAttempts: 0 },
+      },
+    });
+    expect(r.branch).toEqual({ name: 'tandem/guest-checkout', base: 'main', baseCommit: '47a384c' });
+    const s1 = r.steps.s1;
+    expect(s1.commit).toBe('a1f3c2e9');
+    expect(s1.files).toEqual([
+      { path: 'src/api/orders.ts', kind: 'modified', added: 5, removed: 2 },
+      { path: 'src/new.ts', kind: 'renamed', added: 0, removed: 0, from: 'src/old.ts' },
+      { path: 'src/x.ts', kind: 'added', added: 0, removed: 0 },
+    ]);
+    expect(s1.checks!.map((c) => c.name)).toEqual(['test', 'lint']);
+    expect(s1.checks![0].durationMs).toBe(6400);
+    expect(s1.checks![0].output!.length).toBe(4000);
+    expect(s1.checks![0].output!.endsWith('FAIL here')).toBe(true);
+    expect(s1.fixAttempts).toBe(1);
+    expect(r.steps.s2).toEqual({ status: 'todo' });
+  });
+
+  it('drops a malformed branch', () => {
+    expect(cleanRun({ branch: { name: 'feat/x', base: 'main', baseCommit: 'zzz' }, steps: {} }).branch).toBeUndefined();
+    expect(cleanRun({ branch: { name: '-x', base: 'main', baseCommit: 'abcdef1' }, steps: {} }).branch).toBeUndefined();
+    expect(cleanRun({ branch: 'main', steps: {} })).toEqual({ state: 'draft', steps: {} });
+  });
+
+  it('validates paths and branch names', () => {
+    expect(cleanPath('src/a.ts')).toBe('src/a.ts');
+    expect(cleanPath('C:/x')).toBeUndefined();
+    expect(cleanPath('a//b')).toBeUndefined();
+    expect(cleanPath('a\0b')).toBeUndefined();
+    for (const ok of ['main', 'feat/guest-checkout', 'tandem/plan-1.2']) expect(validBranchName(ok)).toBe(true);
+    for (const bad of ['', '-rf', 'a..b', 'a/', 'a.lock', 'a b', 'a~1', 'x'.repeat(201)]) expect(validBranchName(bad)).toBe(false);
   });
 
   it('takes a first sentence for summaries', () => {

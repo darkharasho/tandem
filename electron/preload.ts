@@ -83,6 +83,8 @@ const api: TandemApi = {
     run: (ws, board, id) => call('plans:run', ws, board, id),
     pause: (ws, board) => call('plans:pause', ws, board),
     undoStep: (ws, board, id, stepId) => call('plans:undoStep', ws, board, id, stepId),
+    stepDiff: (ws, board, id, stepId, file) => call('plans:stepDiff', ws, board, id, stepId, file),
+    revertFile: (ws, board, id, stepId, file) => call('plans:revertFile', ws, board, id, stepId, file),
   },
   items: {
     create: (ws, board, input) => call('items:create', ws, board, input),

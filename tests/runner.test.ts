@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { AgentEvent } from '../shared/types';
 import { WorkspaceStore } from '../electron/services/workspaceStore';
 import { AgentRunner, BusyError, friendlyError, recap, type QueryFn } from '../electron/services/agent/runner';
+import { git } from '../electron/services/planGit';
 
 let root: string;
 let store: WorkspaceStore;
@@ -502,5 +503,191 @@ describe('plans', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].prompt).toContain('[–] 1. Change card');
     expect((await store.readPlan(ws, board, plan.id)).run.state).toBe('done');
+  });
+});
+
+describe('plans in a git project', () => {
+  let repo: string;
+  const sh = async (...args: string[]) => (await git(repo, args)).out.trim();
+  const idle = () =>
+    new Promise<void>((resolve) => {
+      const check = () => (events.some((e) => e.type === 'busy' && !e.busy) ? resolve() : setTimeout(check, 2));
+      check();
+    });
+  const frame = { x: 0, y: 0, w: 300, h: 200 };
+  const put = (p: string, s: string) => () => fs.writeFile(path.join(repo, p), s);
+
+  beforeEach(async () => {
+    repo = await fs.mkdtemp(path.join(os.tmpdir(), 'tandem-proj-'));
+    await sh('init', '-q', '-b', 'main');
+    await sh('config', 'user.name', 'Test');
+    await sh('config', 'user.email', 'test@example.com');
+    await sh('config', 'commit.gpgsign', 'false');
+    await fs.writeFile(path.join(repo, 'app.ts'), 'v1\n');
+    await fs.writeFile(path.join(repo, 'wip.ts'), 'wip\n');
+    await sh('add', '-A');
+    await sh('commit', '-q', '-m', 'init');
+  });
+  afterEach(() => fs.rm(repo, { recursive: true, force: true }));
+
+  it('branches on approve, commits each step, and undoes a step by reverting its commit', async () => {
+    const w = await store.create('P', repo);
+    const b = w.boards[0].id;
+    await fs.writeFile(path.join(repo, 'wip.ts'), 'my own edit\n'); // uncommitted work the plan must not sweep up
+    const plan = await store.createArtifact(w.id, b, { kind: 'plan', title: 'Plan: Build it', source: JSON.stringify({ steps: ['Add a module', 'Bump app'] }), frame });
+    const r = runner(fake([init('s1'), put('mod.ts', 'export {}\n'), text('Added.'), ok], [put('app.ts', 'v2\n'), text('Bumped.'), ok]));
+    events = [];
+    await r.runPlan(w.id, b, plan.id);
+    await idle();
+
+    expect(await sh('branch', '--show-current')).toBe('feat/build-it');
+    expect(calls[0].prompt).toContain('commits this step\'s file changes to the branch "feat/build-it"');
+    const { run } = await store.readPlan(w.id, b, plan.id);
+    expect(run.state).toBe('done');
+    expect(run.branch).toMatchObject({ name: 'feat/build-it', base: 'main', baseCommit: await sh('rev-parse', 'main') });
+    expect(run.steps.s1).toMatchObject({ status: 'done', files: [{ path: 'mod.ts', kind: 'added', added: 1, removed: 0 }] });
+    expect(run.steps.s2).toMatchObject({ status: 'done', commit: await sh('rev-parse', 'HEAD'), files: [{ path: 'app.ts', kind: 'modified', added: 1, removed: 1 }] });
+    expect((await sh('log', '--format=%s', 'main..HEAD')).split('\n')).toEqual(['step 2: Bump app', 'step 1: Add a module']);
+    expect(await sh('status', '--porcelain')).toBe('M wip.ts');
+
+    await r.undoStep(w.id, b, plan.id, 's2');
+    expect(await fs.readFile(path.join(repo, 'app.ts'), 'utf8')).toBe('v1\n');
+    expect(await sh('log', '-1', '--format=%s')).toBe('Revert "step 2: Bump app"');
+    expect((await store.readPlan(w.id, b, plan.id)).run.steps.s2).toEqual({ status: 'todo' });
+    expect(await fs.readFile(path.join(repo, 'wip.ts'), 'utf8')).toBe('my own edit\n');
+  });
+
+  it("won't undo a step whose files were edited since, and leaves the board alone", async () => {
+    const w = await store.create('P', repo);
+    const b = w.boards[0].id;
+    const card = await store.createArtifact(w.id, b, { kind: 'html', title: 'Card', source: '<p>one</p>', frame });
+    const plan = await store.createArtifact(w.id, b, { kind: 'plan', title: 'P', source: JSON.stringify({ steps: ['Both'] }), frame });
+    const r = runner(fake([init('s1'), put('app.ts', 'v2\n'), () => store.updateArtifactSource(w.id, b, card.id, '<p>two</p>'), text('Done.'), ok]));
+    events = [];
+    await r.runPlan(w.id, b, plan.id);
+    await idle();
+    await fs.writeFile(path.join(repo, 'app.ts'), 'hand edit\n');
+    await expect(r.undoStep(w.id, b, plan.id, 's1')).rejects.toThrow(/uncommitted changes/);
+    expect((await store.readArtifactSource(w.id, b, card.id)).source).toBe('<p>two</p>');
+    expect((await store.readPlan(w.id, b, plan.id)).run.steps.s1.status).toBe('done');
+  });
+
+  it('shows a step file diff and reverts one file, then the rest of the step', async () => {
+    const w = await store.create('P', repo);
+    const b = w.boards[0].id;
+    const plan = await store.createArtifact(w.id, b, { kind: 'plan', title: 'P', source: JSON.stringify({ steps: ['Two files'] }), frame });
+    const r = runner(fake([init('s1'), put('app.ts', 'v2\n'), put('new.ts', 'n\n'), text('Done.'), ok]));
+    events = [];
+    await r.runPlan(w.id, b, plan.id);
+    await idle();
+
+    expect(await r.stepDiff(w.id, b, plan.id, 's1', 'app.ts')).toEqual({ before: 'v1\n', after: 'v2\n' });
+    await expect(r.stepDiff(w.id, b, plan.id, 's1', 'wip.ts')).rejects.toThrow(/not part of/);
+    const updated = await r.revertStepFile(w.id, b, plan.id, 's1', 'app.ts');
+    expect(updated.plan!.steps.s1.files).toEqual([
+      { path: 'app.ts', kind: 'modified', added: 1, removed: 1, reverted: true },
+      { path: 'new.ts', kind: 'added', added: 1, removed: 0 },
+    ]);
+    expect(await fs.readFile(path.join(repo, 'app.ts'), 'utf8')).toBe('v1\n');
+    await expect(r.revertStepFile(w.id, b, plan.id, 's1', 'app.ts')).rejects.toThrow(/already reverted/);
+
+    // Undoing the whole step now only touches what's left.
+    await r.undoStep(w.id, b, plan.id, 's1');
+    await expect(fs.access(path.join(repo, 'new.ts'))).rejects.toThrow();
+    expect(await sh('status', '--porcelain')).toBe('');
+  });
+
+  describe('checks', () => {
+    // The project's "test" fails while a file named `broken` exists.
+    const withChecks = async () => {
+      await fs.writeFile(path.join(repo, 'check.js'), "process.exit(require('fs').existsSync('broken') ? 1 : 0)\n");
+      await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'p', scripts: { test: 'node check.js' } }));
+      await sh('add', '-A');
+      await sh('commit', '-q', '-m', 'checks');
+      const w = await store.create('P', repo);
+      return { w, b: w.boards[0].id };
+    };
+
+    it('runs them after a step, hands a failure back for one fix, and passes once fixed', async () => {
+      const { w, b } = await withChecks();
+      await store.setAutoApproveShell(w.id, true);
+      const plan = await store.createArtifact(w.id, b, { kind: 'plan', title: 'P', source: JSON.stringify({ steps: ['Break then fix'] }), frame });
+      const r = runner(
+        fake(
+          [init('s1'), put('broken', 'x'), put('feature.ts', 'f\n'), text('Added it.'), ok],
+          [() => fs.rm(path.join(repo, 'broken')), text('Fixed.'), ok],
+        ),
+      );
+      events = [];
+      await r.runPlan(w.id, b, plan.id);
+      await idle();
+
+      expect(calls).toHaveLength(2);
+      expect(calls[1].prompt).toContain('[Checks failed]');
+      expect(calls[1].prompt).toContain('### test (`npm run test`) failed');
+      const { run } = await store.readPlan(w.id, b, plan.id);
+      expect(run.steps.s1).toMatchObject({ status: 'done', fixAttempts: 1, checks: [{ name: 'test', command: 'npm run test', status: 'pass' }] });
+      // One commit for the step, fix included: the broken file never lands.
+      expect(run.steps.s1.files!.map((f) => f.path)).toEqual(['feature.ts']);
+      const conv = await store.readConversation(w.id, b);
+      expect(conv.messages.map((m) => m.text)).toContain('Step 1 checks failed (test): fix them');
+    });
+
+    it('fails the step and pauses the plan when the fix does not help', async () => {
+      const { w, b } = await withChecks();
+      await store.setAutoApproveShell(w.id, true);
+      const plan = await store.createArtifact(w.id, b, { kind: 'plan', title: 'P', source: JSON.stringify({ steps: ['Break', 'Never runs'] }), frame });
+      const r = runner(fake([init('s1'), put('broken', 'x'), text('Done.'), ok], [text('Tried.'), ok]));
+      events = [];
+      await r.runPlan(w.id, b, plan.id);
+      await idle();
+      const { run } = await store.readPlan(w.id, b, plan.id);
+      expect(run.state).toBe('paused');
+      expect(run.steps.s1).toMatchObject({ status: 'failed', summary: 'Checks still failing after a fix attempt: test', checks: [{ status: 'fail' }] });
+      expect(run.steps.s1.checks![0].output).toBeTruthy();
+      expect(run.steps.s2).toBeUndefined();
+      expect(await sh('log', '-1', '--format=%s')).toBe('step 1: Break (checks failing)');
+    });
+
+    it('asks before running them, and skips them when declined', async () => {
+      const { w, b } = await withChecks();
+      const plan = await store.createArtifact(w.id, b, { kind: 'plan', title: 'P', source: JSON.stringify({ steps: ['Break'] }), frame });
+      const r = runner(fake([init('s1'), put('broken', 'x'), text('Done.'), ok]));
+      events = [];
+      const asked = new Promise<string>((resolve) => {
+        const check = () => {
+          const e = events.find((x) => x.type === 'approval');
+          if (e && e.type === 'approval') resolve(e.request.id);
+          else setTimeout(check, 2);
+        };
+        check();
+      });
+      await r.runPlan(w.id, b, plan.id);
+      const id = await asked;
+      const req = events.find((x) => x.type === 'approval');
+      expect(req && req.type === 'approval' && req.request.command).toBe('npm run test');
+      r.approve(w.id, b, id, 'deny');
+      await idle();
+      const { run } = await store.readPlan(w.id, b, plan.id);
+      expect(run.steps.s1.status).toBe('done');
+      expect(run.steps.s1.checks).toBeUndefined();
+    });
+  });
+
+  it('runs as before, without a branch, outside git', async () => {
+    const plain = await fs.mkdtemp(path.join(os.tmpdir(), 'tandem-plain-'));
+    const w = await store.create('Plain', plain);
+    const b = w.boards[0].id;
+    const plan = await store.createArtifact(w.id, b, { kind: 'plan', title: 'P', source: '["One"]', frame });
+    const r = runner(fake([init('s1'), () => fs.writeFile(path.join(plain, 'x.txt'), 'x'), text('Done.'), ok]));
+    events = [];
+    await r.runPlan(w.id, b, plan.id);
+    await idle();
+    const { run } = await store.readPlan(w.id, b, plan.id);
+    expect(run.branch).toBeUndefined();
+    expect(run.steps.s1).toMatchObject({ status: 'done' });
+    expect(run.steps.s1.commit).toBeUndefined();
+    expect(calls[0].prompt).not.toContain('Tandem commits');
+    await fs.rm(plain, { recursive: true, force: true });
   });
 });

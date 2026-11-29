@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StoreError, WorkspaceStore } from './services/workspaceStore';
 import { AgentRunner, BusyError } from './services/agent/runner';
+import { GitError } from './services/planGit';
 import { claudeExecutable } from './services/agent/claudeBinary';
 import { registerUpdater } from './services/updater';
 import { ignoreBrokenPipes } from './services/brokenPipe';
@@ -194,6 +195,8 @@ function handle<A extends unknown[], T>(channel: string, fn: (...args: A) => Pro
     } catch (err) {
       if (err instanceof StoreError) return { ok: false, code: err.code, message: err.message };
       if (err instanceof BusyError) return { ok: false, code: 'busy', message: err.message };
+      // Git refusing (files changed since, wrong branch…) is for the user to act on, not a crash.
+      if (err instanceof GitError) return { ok: false, code: 'git', message: err.message };
       console.error(`[ipc] ${channel} failed`, err);
       return { ok: false, code: 'internal', message: err instanceof Error ? err.message : String(err) };
     }
@@ -280,6 +283,8 @@ function registerIpc() {
   handle('plans:run', (ws: string, board: string, id: string) => agent.runPlan(ws, board, id));
   handle('plans:pause', (ws: string, board: string) => agent.pausePlan(ws, board));
   handle('plans:undoStep', (ws: string, board: string, id: string, stepId: string) => agent.undoStep(ws, board, id, stepId));
+  handle('plans:stepDiff', (ws: string, board: string, id: string, stepId: string, file: string) => agent.stepDiff(ws, board, id, stepId, file));
+  handle('plans:revertFile', (ws: string, board: string, id: string, stepId: string, file: string) => agent.revertStepFile(ws, board, id, stepId, file));
   handle('agent:stop', (ws: string, board: string) => agent.stop(ws, board));
   handle('agent:running', (ws: string, board: string) => agent.isRunning(ws, board));
   handle('agent:reset', (ws: string, board: string) => agent.reset(ws, board));

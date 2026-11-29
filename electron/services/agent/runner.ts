@@ -9,14 +9,16 @@
 
 import crypto from 'node:crypto';
 import path from 'node:path';
-import type { ActivityItem, AgentEvent, ApprovalDecision, ApprovalRequest, ArrowItem, Artifact, BoardItem, ConversationMessage, ItemChange, PlanDoc, PlanRun, PlanStep, StepChange, StepRun } from '../../../shared/types';
+import type { ActivityItem, AgentEvent, ApprovalDecision, ApprovalRequest, ArrowItem, Artifact, BoardItem, CheckResult, ConversationMessage, ItemChange, PlanDoc, PlanRun, PlanStep, StepChange, StepFile, StepFileDiff, StepRun } from '../../../shared/types';
 import { boxOf, mergeItemChanges, repairArrowEnds } from '../../../shared/items';
 import { firstSentence, mergeChanges, nextStep, progress, stepRun } from '../../../shared/plan';
-import type { WorkspaceStore } from '../workspaceStore';
+import { StoreError, type WorkspaceStore } from '../workspaceStore';
 import { CanvasTools, describeNote } from './canvasTools';
 import { buildCanvasServer, CANVAS_SERVER, CANVAS_TOOL_NAMES } from './agentTools';
 import { decideAccess, PROJECT_TOOLS } from './projectAccess';
-import { PROJECT_PROMPT, SYSTEM_PROMPT, boardNote, itemsBlock, notesBlock, planStepPrompt } from './prompt';
+import { commitStep, fileVersions, onBranch, revertStep, snapshot, startBranch, type StepCommit } from '../planGit';
+import { allPassed, checksFor, detectChecks, failureReport, runCheck, type Check } from '../planChecks';
+import { PROJECT_PROMPT, SYSTEM_PROMPT, boardNote, checksFixPrompt, itemsBlock, notesBlock, planStepPrompt } from './prompt';
 
 export const MODEL = 'claude-opus-5-5';
 const EFFORT = 'high';
@@ -24,11 +26,35 @@ const MAX_TURNS = 40;
 /** Implementing in a codebase takes many more tool calls than building cards. */
 const MAX_PROJECT_TURNS = 200;
 const RECAP_MESSAGES = 16;
+/** Longest step title kept in a commit subject. */
+const SUBJECT_TITLE = 60;
 
 /** The slice of the SDK's `query` the runner uses; swapped out in tests. */
 export type QueryFn = (args: { prompt: string; options: Record<string, unknown> }) => AsyncIterable<unknown>;
 
 export class BusyError extends Error {}
+
+/** A plan step's commit subject: "step 2: Accept guests in createOrder". */
+export function stepSubject(step: PlanStep, n: number): string {
+  const t = step.title.length > SUBJECT_TITLE ? step.title.slice(0, SUBJECT_TITLE - 1) + '…' : step.title;
+  return `step ${n}: ${t}`;
+}
+
+/** Every path a file change touches (a rename touches its old path too). */
+const filePaths = (f: StepFile) => (f.from ? [f.path, f.from] : [f.path]);
+
+/** Where a plan run commits: the project folder and the branch the run made there. */
+interface PlanGit {
+  folder: string;
+  branch: string;
+}
+
+/** What a plan run does around each step in a project: commit it, and check it. */
+interface PlanSetup {
+  git: PlanGit | null;
+  /** The project's checks, once the user has agreed to them running (null: none, or declined). */
+  checks: { folder: string; list: Check[] } | null;
+}
 
 type Emit = (e: AgentEvent) => void;
 
@@ -358,7 +384,8 @@ export class AgentRunner {
       throw err;
     }
     this.emit({ ...base, type: 'busy', busy: true });
-    void this.planLoop(ws, board, planId, run)
+    void this.planSetup(ws, board, planId, run)
+      .then((setup) => this.planLoop(ws, board, planId, run, setup))
       .catch((err) => console.error('[agent] plan run failed', err))
       .finally(() => {
         this.runs.delete(k);
@@ -378,7 +405,18 @@ export class AgentRunner {
   async undoStep(ws: string, board: string, planId: string, stepId: string): Promise<void> {
     if (this.isRunning(ws, board)) throw new BusyError('Wait for Tandem to finish first.');
     const base = { workspaceId: ws, boardId: board };
-    const { run } = await this.store.readPlan(ws, board, planId);
+    const { plan, run } = await this.store.readPlan(ws, board, planId);
+    // Code first: if git refuses (the files changed since), the board stays as it is too.
+    const commit = stepRun(run, stepId).commit;
+    const folder = commit && run.branch ? (await this.store.get(ws)).folder : undefined;
+    if (commit && run.branch && folder) {
+      const i = plan.steps.findIndex((s) => s.id === stepId);
+      const subject = i >= 0 ? stepSubject(plan.steps[i], i + 1) : `step ${stepId}`;
+      // Files already put back one by one have their own revert commits; leave those be.
+      const files = stepRun(run, stepId).files;
+      const only = files?.some((f) => f.reverted) ? files.filter((f) => !f.reverted).flatMap(filePaths) : undefined;
+      if (!only || only.length) await revertStep(folder, run.branch.name, commit, `Revert "${subject}"\n\nUndone from the Tandem plan.\n`, only);
+    }
     const changes = [...(stepRun(run, stepId).changes ?? [])].reverse();
     const live = new Map((await this.store.getBoard(ws, board)).artifacts.map((a) => [a.id, a]));
     for (const c of changes) {
@@ -422,6 +460,37 @@ export class AgentRunner {
     });
   }
 
+  /** A step's commit and where it lives, or an error saying why there's none. */
+  private async stepCommit(ws: string, board: string, planId: string, stepId: string, file: string) {
+    const { plan, run } = await this.store.readPlan(ws, board, planId);
+    const st = stepRun(run, stepId);
+    const folder = (await this.store.get(ws)).folder;
+    const f = st.files?.find((x) => x.path === file);
+    if (!st.commit || !run.branch || !folder || !f) throw new StoreError('not_found', 'That file is not part of the step\'s commit');
+    const i = plan.steps.findIndex((s) => s.id === stepId);
+    return { commit: st.commit, branch: run.branch.name, folder, file: f, n: i + 1, step: plan.steps[i] };
+  }
+
+  /** One file of a step's commit, before and after, for the changes card. */
+  async stepDiff(ws: string, board: string, planId: string, stepId: string, file: string): Promise<StepFileDiff> {
+    const c = await this.stepCommit(ws, board, planId, stepId, file);
+    return fileVersions(c.folder, c.commit, c.file.path, c.file.from);
+  }
+
+  /** Reverts one file of a step's commit with a new commit; the rest of the step stays. */
+  async revertStepFile(ws: string, board: string, planId: string, stepId: string, file: string): Promise<Artifact> {
+    if (this.isRunning(ws, board)) throw new BusyError('Wait for Tandem to finish first.');
+    const c = await this.stepCommit(ws, board, planId, stepId, file);
+    if (c.file.reverted) throw new StoreError('invalid_input', `${file} is already reverted`);
+    const subject = c.step ? stepSubject(c.step, c.n) : `step ${stepId}`;
+    await revertStep(c.folder, c.branch, c.commit, `Revert ${c.file.path} from "${subject}"\n\nPut back from the Tandem plan.\n`, filePaths(c.file));
+    return this.setRun(ws, board, planId, (r) => {
+      const st = stepRun(r, stepId);
+      r.steps[stepId] = { ...st, files: st.files?.map((f) => (f.path === file ? { ...f, reverted: true } : f)) };
+      return r;
+    });
+  }
+
   /**
    * Restored arrows can't point at what's no longer on the board (an artifact the
    * step deleted stays deleted): such an end keeps the live arrow's end, already
@@ -441,14 +510,98 @@ export class AgentRunner {
     return a;
   }
 
-  private async planLoop(ws: string, board: string, planId: string, run: Run): Promise<void> {
+  /**
+   * The branch a plan commits to in a git project: made on its first run,
+   * reused after a pause. None (the run just edits files, as before) outside
+   * git, on a detached HEAD, or when the user has switched to another branch.
+   */
+  private async planBranch(ws: string, board: string, planId: string): Promise<PlanGit | null> {
+    const folder = (await this.store.get(ws)).folder;
+    if (!folder) return null;
     try {
-      while (!run.stopped && !run.pause) {
+      const { artifact, run } = await this.store.readPlan(ws, board, planId);
+      if (run.branch) return (await onBranch(folder, run.branch.name)) ? { folder, branch: run.branch.name } : null;
+      const r = await startBranch(folder, artifact.title, planId);
+      if (!r.ok) {
+        console.warn(`[agent] plan ${planId} runs without a branch: ${r.reason}`);
+        return null;
+      }
+      await this.setRun(ws, board, planId, (x) => ({ ...x, branch: r.branch }));
+      return { folder, branch: r.branch.name };
+    } catch (err) {
+      console.error('[agent] could not set up the plan branch', err);
+      return null;
+    }
+  }
+
+  /** Branch and checks for a run, both optional: a plain workspace gets neither. */
+  private async planSetup(ws: string, board: string, planId: string, run: Run): Promise<PlanSetup> {
+    const git = await this.planBranch(ws, board, planId);
+    return { git, checks: await this.planChecks(ws, board, run) };
+  }
+
+  /**
+   * The project's checks, if it has any and the user lets them run. They're
+   * the project's own scripts, so they're approved like any command: once per
+   * run, or always when the workspace allows commands.
+   */
+  private async planChecks(ws: string, board: string, run: Run): Promise<PlanSetup['checks']> {
+    const workspace = await this.store.get(ws);
+    const folder = workspace.folder;
+    if (!folder) return null;
+    const list = await detectChecks(folder).catch(() => []);
+    if (list.length === 0) return null;
+    if (!workspace.autoApproveShell) {
+      const decision = await this.ask(
+        ws,
+        board,
+        { command: list.map((c) => c.command).join(' · '), description: "Run the project's checks after each step of this plan, and hand failures back to fix" },
+        run.abort.signal,
+      );
+      if (decision === 'deny') return null;
+      if (decision === 'always') await this.store.setAutoApproveShell(ws, true).catch(() => undefined);
+    }
+    return { folder, list };
+  }
+
+  /** Runs a step's checks in order, showing each one's progress on the plan as it goes. */
+  private async runChecks(ws: string, board: string, planId: string, stepId: string, folder: string, list: Check[], run: Run): Promise<CheckResult[]> {
+    const results: CheckResult[] = list.map((c) => ({ name: c.name, command: c.command, status: 'queued' }));
+    const show = () =>
+      this.setRun(ws, board, planId, (r) => {
+        r.steps[stepId] = { ...stepRun(r, stepId), checks: results.map((x) => ({ ...x })) };
+        return r;
+      }).catch(() => undefined);
+    for (let i = 0; i < list.length; i++) {
+      if (run.stopped) {
+        results[i] = { ...results[i], status: 'skipped' };
+        continue;
+      }
+      results[i] = { ...results[i], status: 'running' };
+      await show();
+      results[i] = await runCheck(folder, list[i], run.abort.signal);
+    }
+    await show();
+    return results;
+  }
+
+  /** A turn the plan starts itself (a step, or fixing its checks), recorded in the conversation. */
+  private async planTurn(ws: string, board: string, run: Run, user: ConversationMessage, prompt: string): Promise<TurnResult> {
+    const conv = await this.store.updateConversation(ws, board, (c) => ({ ...c, messages: [...c.messages, user] }));
+    const assistantId = crypto.randomUUID();
+    this.emit({ workspaceId: ws, boardId: board, type: 'start', user, assistantId });
+    return this.turn(ws, board, run, conv.sessionId, conv.messages.slice(0, -1), user, assistantId, prompt);
+  }
+
+  private async planLoop(ws: string, board: string, planId: string, run: Run, setup: PlanSetup): Promise<void> {
+    try {
+      // Pause means "after the current step", so an approved run always does at least one.
+      while (!run.stopped) {
         const { artifact, plan, run: pr } = await this.store.readPlan(ws, board, planId);
         const step = nextStep(plan, pr);
         if (!step) break;
-        const outcome = await this.runStep(ws, board, run, artifact, plan, pr, step);
-        if (outcome === 'failed') break;
+        const outcome = await this.runStep(ws, board, run, artifact, plan, pr, step, setup);
+        if (outcome === 'failed' || run.pause) break;
       }
     } finally {
       await this.setRun(ws, board, planId, (r, plan) => ({
@@ -459,15 +612,20 @@ export class AgentRunner {
     }
   }
 
-  private async runStep(ws: string, board: string, run: Run, plan: Artifact, doc: PlanDoc, pr: PlanRun, step: PlanStep): Promise<StepRun['status']> {
+  private async runStep(ws: string, board: string, run: Run, plan: Artifact, doc: PlanDoc, pr: PlanRun, step: PlanStep, setup: PlanSetup): Promise<StepRun['status']> {
+    const { git } = setup;
     const n = doc.steps.indexOf(step) + 1;
     const total = doc.steps.length;
     await this.setRun(ws, board, plan.id, (r) => {
-      r.steps[step.id] = { ...stepRun(r, step.id), status: 'running' };
+      // Results from an earlier try describe code that's about to change.
+      const { checks: _c, fixAttempts: _f, ...rest } = stepRun(r, step.id);
+      r.steps[step.id] = { ...rest, status: 'running' };
       return r;
     });
     const boardBefore = await this.store.getBoard(ws, board);
     const before = new Map(boardBefore.artifacts.map((a) => [a.id, a.version]));
+    // The working tree as the step found it, so its commit holds only what the step changed.
+    const tree = git ? await snapshot(git.folder).catch((err) => (console.error('[agent] could not snapshot the project', err), null)) : null;
 
     const user: ConversationMessage = {
       id: crypto.randomUUID(),
@@ -476,28 +634,69 @@ export class AgentRunner {
       at: now(),
       planStep: { planId: plan.id, stepId: step.id, n, total },
     };
-    const conv = await this.store.updateConversation(ws, board, (c) => ({ ...c, messages: [...c.messages, user] }));
-    const assistantId = crypto.randomUUID();
-    this.emit({ workspaceId: ws, boardId: board, type: 'start', user, assistantId });
-    const result = await this.turn(ws, board, run, conv.sessionId, conv.messages.slice(0, -1), user, assistantId, planStepPrompt(plan, doc, pr, step, n));
+    const list = setup.checks ? checksFor(setup.checks.list, step.checks) : [];
+    const prompt = planStepPrompt(plan, doc, pr, step, n, tree ? git?.branch : undefined, list.map((c) => c.command));
+    const result = await this.planTurn(ws, board, run, user, prompt);
+    // Only what the AI's tools did: the user may be editing items while the step runs.
+    let itemChanges = result.itemChanges;
+
+    // The project's checks; on failure, one turn to fix them, then a second run.
+    let checks: CheckResult[] | undefined;
+    let fixAttempts = 0;
+    if (setup.checks && list.length && !result.stopped && !result.error) {
+      checks = await this.runChecks(ws, board, plan.id, step.id, setup.checks.folder, list, run);
+      if (!allPassed(checks) && !run.stopped) {
+        fixAttempts = 1;
+        const failing = checks.filter((c) => c.status === 'fail' || c.status === 'error').map((c) => c.name);
+        const fixMsg: ConversationMessage = { id: crypto.randomUUID(), role: 'user', text: `Step ${n} checks failed (${failing.join(', ')}): fix them`, at: now() };
+        const fix = await this.planTurn(ws, board, run, fixMsg, checksFixPrompt(plan, step, n, failureReport(checks)));
+        itemChanges = mergeItemChanges(itemChanges, fix.itemChanges);
+        if (!fix.stopped && !run.stopped) checks = await this.runChecks(ws, board, plan.id, step.id, setup.checks.folder, list, run);
+      }
+    }
+    const stopped = result.stopped || run.stopped;
+    const checksFailed = !!checks && !allPassed(checks) && !stopped;
 
     const boardAfter = await this.store.getBoard(ws, board);
-    // Only what the AI's tools did: the user may be editing items while the step runs.
-    const itemChanges = result.itemChanges;
     const changes: StepChange[] = boardAfter.artifacts
       .filter((a) => a.id !== plan.id && a.version !== before.get(a.id))
       .map((a) => ({ artifactId: a.id, title: a.title, from: before.get(a.id) ?? 0, to: a.version }));
+    let landed: StepCommit | null = null;
+    if (git && tree) {
+      const outcome = stopped ? ' (stopped)' : result.error ? ' (failed)' : checksFailed ? ' (checks failing)' : '';
+      const message = `${stepSubject(step, n)}${outcome}\n\nStep ${n} of ${total} of the Tandem plan "${plan.title}".\n`;
+      try {
+        // A re-run folds into the step's earlier commit while that's still the tip.
+        landed = await commitStep(git.folder, git.branch, tree, message, stepRun(pr, step.id).commit);
+      } catch (err) {
+        console.error('[agent] could not commit the step', err);
+      }
+    }
     let status: StepRun['status'] = 'todo';
     await this.setRun(ws, board, plan.id, (r) => {
       const cur = stepRun(r, step.id);
       const merged = mergeChanges(cur.changes, changes);
       const mergedItems = mergeItemChanges(cur.itemChanges, itemChanges);
-      let next: StepRun = { ...cur, ...(merged.length ? { changes: merged } : {}), ...(mergedItems.length ? { itemChanges: mergedItems } : {}) };
+      let next: StepRun = {
+        ...cur,
+        ...(merged.length ? { changes: merged } : {}),
+        ...(mergedItems.length ? { itemChanges: mergedItems } : {}),
+        ...(landed ? { commit: landed.commit, files: landed.files } : {}),
+        ...(checks ? { checks } : {}),
+        ...(fixAttempts ? { fixAttempts } : {}),
+      };
       // The model normally records the outcome itself (update_plan_step); fill in when it didn't.
       if (cur.status === 'running') {
-        if (result.stopped) next = { ...next, status: 'todo' };
+        if (stopped) next = { ...next, status: 'todo' };
         else if (result.error) next = { ...next, status: 'failed', summary: result.error, finishedAt: now() };
         else next = { ...next, status: 'done', summary: cur.summary ?? (firstSentence(result.text) || undefined), finishedAt: now() };
+      }
+      // Stopped while checking: the step isn't verified, so it goes back to do.
+      if (stopped && checks) next = { ...next, status: 'todo' };
+      // Failing checks overrule the model's own "done".
+      if (checksFailed) {
+        const failing = checks!.filter((c) => c.status === 'fail' || c.status === 'error').map((c) => c.name);
+        next = { ...next, status: 'failed', summary: `Checks still failing after a fix attempt: ${failing.join(', ')}`, finishedAt: now() };
       }
       r.steps[step.id] = next;
       status = next.status;

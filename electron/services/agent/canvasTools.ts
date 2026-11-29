@@ -251,7 +251,7 @@ export class CanvasTools {
   }
 
   /** A plan card, waiting for the user to review and approve it. */
-  async proposePlan(input: { title: string; goal?: string; steps: { title: string; detail?: string }[] }): Promise<string> {
+  async proposePlan(input: { title: string; goal?: string; steps: { title: string; detail?: string; files?: string[]; checks?: string[] }[] }): Promise<string> {
     const source = serializePlan({ ...(input.goal ? { goal: input.goal } : {}), steps: input.steps.map((s) => ({ id: '', ...s })) });
     const r = parsePlan(source);
     if (r.error !== undefined) throw new ToolError(`Invalid plan: ${r.error}`);

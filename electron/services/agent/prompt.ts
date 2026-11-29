@@ -93,7 +93,7 @@ export function notesBlock(lines: string[]): string {
 const MARK = { todo: ' ', running: '→', done: '✓', failed: '✗', skipped: '–' } as const;
 
 /** The instruction for one plan step: the whole plan for context, then the step. */
-export function planStepPrompt(plan: Pick<Artifact, 'id' | 'title'>, doc: PlanDoc, run: PlanRun, step: PlanStep, n: number): string {
+export function planStepPrompt(plan: Pick<Artifact, 'id' | 'title'>, doc: PlanDoc, run: PlanRun, step: PlanStep, n: number, branch?: string, checks?: string[]): string {
   const lines = doc.steps.map((s, i) => {
     const st = s.id === step.id ? { status: 'running' as const } : stepRun(run, s.id);
     const summary = st.summary && st.status !== 'running' ? ` — ${st.summary}` : '';
@@ -104,6 +104,10 @@ export function planStepPrompt(plan: Pick<Artifact, 'id' | 'title'>, doc: PlanDo
     ...lines,
     '',
     `Do step ${n} now: ${step.title}${step.detail ? `\n${step.detail}` : ''}`,
+    ...(step.files?.length ? [`Files it expects to touch: ${step.files.join(', ')}`] : []),
+    ...(step.checks?.length ? [`Checks that must pass afterwards: ${step.checks.join(', ')}`] : []),
+    ...(checks?.length ? [`When you finish, Tandem runs the project's checks (${checks.join(', ')}) and hands any failure back to you once.`] : []),
+    ...(branch ? [`Tandem commits this step's file changes to the branch "${branch}" when you finish. Don't commit, stash or switch branches yourself.`] : []),
     `When it's done, call update_plan_step with plan_id "${plan.id}" and step_id "${step.id}".`,
   ].join('\n');
 }
@@ -144,4 +148,16 @@ export function itemsBlock(
   if (open.length > max) lines.push(`${open.length - max} more; list_items shows all`);
   if (done) lines.push(`${done} done item${done === 1 ? '' : 's'} hidden`);
   return `[Items:\n${lines.join('\n')}]`;
+}
+
+/** The turn after a step whose checks failed: one go at fixing them. */
+export function checksFixPrompt(plan: Pick<Artifact, 'id' | 'title'>, step: PlanStep, n: number, report: string): string {
+  return [
+    `[Checks failed] Plan ${plan.id} "${plan.title}", step ${n}: ${step.title}`,
+    "After this step, the project's checks failed:",
+    '',
+    report,
+    '',
+    "Fix the code so they pass. Don't change the checks themselves to make them pass, and don't call update_plan_step: Tandem runs the checks again when you finish.",
+  ].join('\n');
 }

@@ -15,6 +15,7 @@ import { HtmlArtifact, type CanvasWheel } from './HtmlArtifact';
 import { MarkdownArtifact } from './MarkdownArtifact';
 import { MermaidArtifact } from './MermaidArtifact';
 import { PlanArtifact } from './PlanArtifact';
+import { StepChanges } from './StepChanges';
 
 export const HEADER_H = 32;
 /** Card chrome around the body: the header plus the 1px top and bottom borders. */
@@ -411,6 +412,11 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
 
       {historyOpen && (
         <HistoryPanel versions={versions} latest={a.version} viewing={viewed} height={frame.h} onPick={pickVersion} onClose={closeHistory} />
+      )}
+
+      {/* The code a plan's steps committed, beside the plan (history takes the spot while it's open). */}
+      {a.kind === 'plan' && !historyOpen && !view && source !== null && (
+        <StepChanges workspaceId={p.workspaceId} boardId={p.boardId} plan={a} source={source} height={frame.h} onUpdate={p.onUpdate} onError={p.onError} />
       )}
 
       {!view && (

@@ -94,7 +94,14 @@ export function buildCanvasServer(t: CanvasTools): McpSdkServerConfigWithInstanc
           title: z.string().describe('Short card title, e.g. "Plan: onboarding flow"'),
           goal: z.string().optional().describe('One sentence: what the finished work is'),
           steps: z
-            .array(z.object({ title: z.string().describe('Imperative, a few words'), detail: z.string().optional().describe('What exactly this step produces or changes') }))
+            .array(
+              z.object({
+                title: z.string().describe('Imperative, a few words'),
+                detail: z.string().optional().describe('What exactly this step produces or changes'),
+                files: z.array(z.string()).max(50).optional().describe('Project paths (relative) the step expects to create or change, when it changes code'),
+                checks: z.array(z.string()).max(20).optional().describe('Checks that must pass after the step, e.g. ["typecheck", "test"]; omit for all of them'),
+              }),
+            )
             .min(1)
             .max(40),
         },

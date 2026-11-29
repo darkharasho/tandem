@@ -690,8 +690,8 @@ export class WorkspaceStore {
       if (!plan.steps.some((s) => s.id === stepId)) throw new StoreError('not_found', `Step ${stepId} not found`);
       const cur = run.steps[stepId];
       if (cur?.status === 'running') throw new StoreError('invalid_input', 'That step is running');
-      // Keep the change record, so undoing a re-run step still restores to before its first run.
-      run.steps[stepId] = { status, ...(cur?.changes ? { changes: cur.changes } : {}) };
+      // Keep the change record and commit, so undoing a re-run step still restores to before its first run.
+      run.steps[stepId] = { status, ...(cur?.changes ? { changes: cur.changes } : {}), ...(cur?.commit ? { commit: cur.commit } : {}) };
       if (status === 'todo' && run.state === 'done') run.state = 'paused';
       return run;
     });

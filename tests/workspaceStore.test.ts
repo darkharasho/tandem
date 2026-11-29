@@ -330,6 +330,34 @@ describe('plans in the store', () => {
     expect((await s.readPlan(w.id, b, p.id)).plan.steps.map((x) => x.id)).toEqual(['s1', 's3']);
     await expect(s.setPlanStep(w.id, b, p.id, 'zz', 'skipped')).rejects.toThrow(/not found/);
   });
+
+  it('stores step files and checks in the source, and git results in the run', async () => {
+    const s = new WorkspaceStore(await fs.mkdtemp(path.join(os.tmpdir(), 'tandem-plan-')));
+    const w = await s.create('W');
+    const b = w.boards[0].id;
+    const source = JSON.stringify({ steps: [{ title: 'Route', files: ['src/routes/checkout.tsx', '../nope'], checks: ['typecheck'] }] });
+    const p = await s.createArtifact(w.id, b, { kind: 'plan', title: 'P', source, frame: { x: 0, y: 0, w: 300, h: 200 } });
+    expect((await s.readPlan(w.id, b, p.id)).plan.steps[0]).toEqual({ id: 's1', title: 'Route', files: ['src/routes/checkout.tsx'], checks: ['typecheck'] });
+
+    await s.updatePlanRun(w.id, b, p.id, (run) => ({
+      ...run,
+      state: 'running',
+      branch: { name: 'tandem/p', base: 'main', baseCommit: 'abc1234' },
+      steps: {
+        s1: {
+          status: 'done',
+          commit: 'def5678',
+          files: [{ path: 'src/routes/checkout.tsx', kind: 'added', added: 40, removed: 0 }],
+          checks: [{ name: 'typecheck', command: 'npm run typecheck', status: 'pass', durationMs: 3100 }],
+        },
+      },
+    }));
+    // Survives a reload from disk.
+    const { run } = await new WorkspaceStore(s.root).readPlan(w.id, b, p.id);
+    expect(run.branch).toEqual({ name: 'tandem/p', base: 'main', baseCommit: 'abc1234' });
+    expect(run.steps.s1).toMatchObject({ commit: 'def5678', files: [{ path: 'src/routes/checkout.tsx', kind: 'added', added: 40, removed: 0 }] });
+    expect(run.steps.s1.checks).toEqual([{ name: 'typecheck', command: 'npm run typecheck', status: 'pass', durationMs: 3100 }]);
+  });
 });
 
 describe('artifact history', () => {
