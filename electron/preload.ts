@@ -12,6 +12,17 @@ async function call<T>(channel: string, ...args: unknown[]): Promise<T> {
 
 const api: TandemApi = {
   platform: process.platform,
+  windowControls: {
+    minimize: () => ipcRenderer.send('window:minimize'),
+    maximizeToggle: () => ipcRenderer.send('window:maximizeToggle'),
+    close: () => ipcRenderer.send('window:close'),
+    isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+    onMaximized: (cb) => {
+      const listener = (_e: Electron.IpcRendererEvent, m: boolean) => cb(m);
+      ipcRenderer.on('window:maximized', listener);
+      return () => ipcRenderer.removeListener('window:maximized', listener);
+    },
+  },
   github: {
     state: () => call('github:state'),
     signIn: () => call('github:signIn'),

@@ -121,8 +121,13 @@ function createWindow() {
     minHeight: MIN_H,
     show: false,
     backgroundColor: CHROME_BG,
-    titleBarStyle: 'hidden',
-    ...(isMac ? { trafficLightPosition: { x: 14, y: 12 } } : { titleBarOverlay: { color: CHROME_BG, symbolColor: CHROME_FG, height: 40 } }),
+    // Linux draws its own window controls (TitleBar): Electron's title bar overlay
+    // there has no hover states and its buttons can stop responding under Wayland.
+    ...(isMac
+      ? { titleBarStyle: 'hidden' as const, trafficLightPosition: { x: 14, y: 12 } }
+      : process.platform === 'linux'
+        ? { frame: false }
+        : { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: CHROME_BG, symbolColor: CHROME_FG, height: 40 } }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -144,6 +149,9 @@ function createWindow() {
     saveTimer = setTimeout(save, 500);
   };
   for (const ev of ['resize', 'move', 'maximize', 'unmaximize'] as const) win.on(ev as 'resize', saveSoon);
+  const sendMaximized = () => !win.isDestroyed() && win.webContents.send('window:maximized', win.isMaximized());
+  win.on('maximize', sendMaximized);
+  win.on('unmaximize', sendMaximized);
   win.on('close', () => {
     clearTimeout(saveTimer);
     save();
@@ -193,6 +201,15 @@ function handle<A extends unknown[], T>(channel: string, fn: (...args: A) => Pro
 }
 
 function registerIpc() {
+  // Window controls drawn by the renderer (Linux).
+  ipcMain.on('window:minimize', () => mainWindow?.minimize());
+  ipcMain.on('window:maximizeToggle', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+  });
+  ipcMain.on('window:close', () => mainWindow?.close());
+  ipcMain.handle('window:isMaximized', () => Boolean(mainWindow?.isMaximized()));
   handle('github:state', () => github.getState());
   handle('github:signIn', () => github.signIn());
   handle('github:cancel', () => github.cancel());

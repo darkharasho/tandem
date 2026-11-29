@@ -27,12 +27,14 @@ interface Props {
 
 export function TitleBar(p: Props) {
   const isMac = p.platform === 'darwin';
+  const ownControls = p.platform === 'linux';
   const [editingBoard, setEditingBoard] = useState<string | null>(null);
 
   return (
     <div
       className="drag flex h-[var(--titlebar-h)] shrink-0 items-center gap-2 border-b border-hairline bg-s0"
-      style={{ paddingLeft: isMac ? 80 : 10, paddingRight: isMac ? 10 : 150 }}
+      style={{ paddingLeft: isMac ? 80 : 10, paddingRight: isMac || ownControls ? 0 : 150 }}
+      onDoubleClick={(e) => ownControls && e.target === e.currentTarget && window.tandem.windowControls.maximizeToggle()}
     >
       <div className="flex items-center gap-2 pr-1">
         <TandemMark />
@@ -113,6 +115,7 @@ export function TitleBar(p: Props) {
           Conversation
         </button>
       )}
+      {ownControls ? <WindowControls /> : isMac && <div className="w-2.5" />}
     </div>
   );
 }
@@ -312,6 +315,48 @@ function ConfirmButton({
     >
       {armed ? <Trash2 size={11} /> : icon}
     </button>
+  );
+}
+
+/** Minimize, maximize and close, drawn by Tandem on Linux. */
+function WindowControls() {
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    void window.tandem.windowControls.isMaximized().then(setMaximized);
+    return window.tandem.windowControls.onMaximized(setMaximized);
+  }, []);
+  const btn = 'flex h-full w-11 items-center justify-center text-fg-2 transition-colors';
+  const wc = window.tandem.windowControls;
+  return (
+    <div className="no-drag ml-1 flex h-full self-stretch">
+      <button className={`${btn} hover:bg-s3 hover:text-fg`} onClick={wc.minimize} aria-label="Minimize" title="Minimize">
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.4">
+          <path d="M1 5.5 H9" />
+        </svg>
+      </button>
+      <button
+        className={`${btn} hover:bg-s3 hover:text-fg`}
+        onClick={wc.maximizeToggle}
+        aria-label={maximized ? 'Restore' : 'Maximize'}
+        title={maximized ? 'Restore' : 'Maximize'}
+      >
+        {maximized ? (
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3">
+            <path d="M1 3 H7 V9 H1 Z" />
+            <path d="M3 3 V1 H9 V7 H7" />
+          </svg>
+        ) : (
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3">
+            <path d="M1 1 H9 V9 H1 Z" />
+          </svg>
+        )}
+      </button>
+      <button className={`${btn} hover:bg-[#c42b1c] hover:text-white`} onClick={wc.close} aria-label="Close" title="Close">
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.4">
+          <path d="M1 1 L9 9 M9 1 L1 9" />
+        </svg>
+      </button>
+    </div>
   );
 }
 

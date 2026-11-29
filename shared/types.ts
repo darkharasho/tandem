@@ -350,6 +350,14 @@ export interface GitHubState {
 
 export interface TandemApi {
   platform: string;
+  /** For the window controls the renderer draws on Linux. */
+  windowControls: {
+    minimize(): void;
+    maximizeToggle(): void;
+    close(): void;
+    isMaximized(): Promise<boolean>;
+    onMaximized(cb: (maximized: boolean) => void): () => void;
+  };
   github: {
     state(): Promise<GitHubState>;
     /** Shows a code and opens GitHub; sign-in finishes in the background (see onState). */
