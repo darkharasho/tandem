@@ -6,7 +6,7 @@
 import type { GitHubState } from '../../shared/types';
 
 /** The Tandem OAuth app's client id (public; device flow needs no secret). TANDEM_GITHUB_CLIENT_ID overrides it. */
-export const GITHUB_CLIENT_ID = '';
+export const GITHUB_CLIENT_ID = 'Ov23liYuYkr0r4xbq5DJ';
 /** repo: push and PRs; workflow: changing .github/workflows; read:org: gh's org lookups. */
 const SCOPES = 'repo workflow read:org';
 
