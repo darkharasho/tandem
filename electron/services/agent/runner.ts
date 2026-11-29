@@ -1,23 +1,28 @@
 // Runs conversation turns with the Claude Agent SDK, one board at a time.
 //
-// The agent gets no built-in tools (no shell, no files, no web): only the
-// board's canvas tools, pre-approved, with everything else denied. It uses the
-// user's own Claude Code sign-in. Each board keeps an SDK session id so the
+// In a plain workspace the agent gets no built-in tools (no shell, no files, no
+// web): only the board's canvas tools, pre-approved, with everything else
+// denied. A workspace linked to a project folder also gets file and shell tools
+// there (see projectAccess.ts); shell commands wait for the user's approval.
+// It uses the user's own Claude Code sign-in. Each board keeps an SDK session id so the
 // model carries its own history across turns and app restarts.
 
 import crypto from 'node:crypto';
 import path from 'node:path';
-import type { AgentEvent, ArrowItem, Artifact, BoardItem, ConversationMessage, ItemChange, PlanDoc, PlanRun, PlanStep, StepChange, StepRun } from '../../../shared/types';
+import type { ActivityItem, AgentEvent, ApprovalDecision, ApprovalRequest, ArrowItem, Artifact, BoardItem, ConversationMessage, ItemChange, PlanDoc, PlanRun, PlanStep, StepChange, StepRun } from '../../../shared/types';
 import { boxOf, mergeItemChanges, repairArrowEnds } from '../../../shared/items';
 import { firstSentence, mergeChanges, nextStep, progress, stepRun } from '../../../shared/plan';
 import type { WorkspaceStore } from '../workspaceStore';
 import { CanvasTools, describeNote } from './canvasTools';
 import { buildCanvasServer, CANVAS_SERVER, CANVAS_TOOL_NAMES } from './agentTools';
-import { SYSTEM_PROMPT, boardNote, itemsBlock, notesBlock, planStepPrompt } from './prompt';
+import { decideAccess, PROJECT_TOOLS } from './projectAccess';
+import { PROJECT_PROMPT, SYSTEM_PROMPT, boardNote, itemsBlock, notesBlock, planStepPrompt } from './prompt';
 
 export const MODEL = 'claude-opus-5-5';
 const EFFORT = 'high';
 const MAX_TURNS = 40;
+/** Implementing in a codebase takes many more tool calls than building cards. */
+const MAX_PROJECT_TURNS = 200;
 const RECAP_MESSAGES = 16;
 
 /** The slice of the SDK's `query` the runner uses; swapped out in tests. */
@@ -69,8 +74,18 @@ interface TurnResult {
   itemChanges: ItemChange[];
 }
 
+interface Pending {
+  ws: string;
+  board: string;
+  request: ApprovalRequest;
+  resolve: (d: ApprovalDecision) => void;
+}
+
 export class AgentRunner {
   private runs = new Map<string, Run>();
+  private pending = new Map<string, Pending>();
+  /** Extra environment for the agent's commands (e.g. GitHub credentials). */
+  private extraEnv: () => Record<string, string> = () => ({});
 
   constructor(
     private store: WorkspaceStore,
@@ -79,6 +94,38 @@ export class AgentRunner {
     /** Claude Code binary to run, when the SDK can't find a usable one itself (packaged builds). */
     private executable?: string,
   ) {}
+
+  setEnv(fn: () => Record<string, string>): void {
+    this.extraEnv = fn;
+  }
+
+  approve(ws: string, board: string, id: string, decision: ApprovalDecision): void {
+    const p = this.pending.get(id);
+    if (!p || p.ws !== ws || p.board !== board) return;
+    p.resolve(decision === 'always' || decision === 'allow' ? decision : 'deny');
+  }
+
+  pendingApprovals(ws: string, board: string): ApprovalRequest[] {
+    return [...this.pending.values()].filter((p) => p.ws === ws && p.board === board).map((p) => p.request);
+  }
+
+  /** Waits for the user to answer; a stopped turn counts as a no. */
+  private ask(ws: string, board: string, request: Omit<ApprovalRequest, 'id'>, signal: AbortSignal): Promise<ApprovalDecision> {
+    const id = crypto.randomUUID();
+    return new Promise<ApprovalDecision>((resolve) => {
+      const finish = (d: ApprovalDecision) => {
+        if (!this.pending.delete(id)) return;
+        signal.removeEventListener('abort', onAbort);
+        this.emit({ workspaceId: ws, boardId: board, type: 'approvalDone', id });
+        resolve(d);
+      };
+      const onAbort = () => finish('deny');
+      this.pending.set(id, { ws, board, request: { id, ...request }, resolve: finish });
+      if (signal.aborted) return finish('deny');
+      signal.addEventListener('abort', onAbort);
+      this.emit({ workspaceId: ws, boardId: board, type: 'approval', request: { id, ...request } });
+    });
+  }
 
   isRunning(ws: string, board: string): boolean {
     return this.runs.has(key(ws, board));
@@ -156,11 +203,12 @@ export class AgentRunner {
     let error: string | undefined;
     let startPlan: string | undefined;
 
+    const record = (item: ActivityItem) => {
+      activity.push(item);
+      this.emit({ ...base, type: 'activity', item });
+    };
     const tools = new CanvasTools(this.store, ws, board, {
-      activity: (item) => {
-        activity.push(item);
-        this.emit({ ...base, type: 'activity', item });
-      },
+      activity: record,
       artifact: (op, artifact) => this.emit({ ...base, type: 'artifact', op, artifact }),
       removed: (ids) => this.emit({ ...base, type: 'removed', ids }),
       note: (note) => this.emit({ ...base, type: 'note', note }),
@@ -178,23 +226,46 @@ export class AgentRunner {
       const open = b.notes.filter((n) => n.status === 'open' && !sent.has(n.id)).length;
       const itemsText = itemsBlock(b.items, b.artifacts);
       const prompt = `${prefix}${boardNote(b.name, b.artifacts, open)}${itemsText ? `\n${itemsText}` : ''}\n\n${notes}${promptText ?? user.text}`;
+      const folder = workspace.folder;
       const options: Record<string, unknown> = {
-        systemPrompt: SYSTEM_PROMPT,
+        systemPrompt: folder ? `${SYSTEM_PROMPT}\n\n${PROJECT_PROMPT}` : SYSTEM_PROMPT,
         model: MODEL,
         effort: EFFORT,
         thinking: { type: 'adaptive' },
-        // No built-in tools, no user/project settings, hooks or plugins: the
-        // canvas tools are the whole toolbox, and only they are pre-approved.
-        tools: [],
+        // No user/project settings, hooks or plugins. A plain workspace has no
+        // built-in tools: the canvas tools are the whole toolbox, and only they
+        // are pre-approved. A project workspace adds file and shell tools in its
+        // folder, each call decided by canUseTool.
+        tools: folder ? PROJECT_TOOLS : [],
         settingSources: [],
         mcpServers: { [CANVAS_SERVER]: buildCanvasServer(tools) },
         allowedTools: CANVAS_TOOL_NAMES,
-        permissionMode: 'dontAsk',
+        permissionMode: folder ? 'default' : 'dontAsk',
         includePartialMessages: true,
-        maxTurns: MAX_TURNS,
+        maxTurns: folder ? MAX_PROJECT_TURNS : MAX_TURNS,
         abortController: run.abort,
-        // Stable per workspace, so sessions can be resumed later.
-        cwd: path.join(this.store.root, workspace.id),
+        // The project folder, or a stable per-workspace dir so sessions can be resumed later.
+        cwd: folder ?? path.join(this.store.root, workspace.id),
+        ...(folder
+          ? {
+              env: { ...process.env, ...this.extraEnv() },
+              canUseTool: async (toolName: string, input: Record<string, unknown>, opts: { signal: AbortSignal }) => {
+                const auto = (await this.store.get(ws)).autoApproveShell === true;
+                let access = decideAccess(folder, toolName, input, auto);
+                if (access.behavior === 'ask') {
+                  const decision = await this.ask(ws, board, { command: access.command, description: access.description }, opts.signal);
+                  if (decision === 'always') await this.store.setAutoApproveShell(ws, true).catch(() => undefined);
+                  access =
+                    decision === 'deny'
+                      ? { behavior: 'deny', message: 'The user declined this command. Ask what they want instead, or find another way.' }
+                      : { behavior: 'allow', activity: { kind: 'command', title: access.command } };
+                }
+                if (access.behavior === 'deny') return { behavior: 'deny', message: access.message };
+                if (access.activity) record(access.activity);
+                return { behavior: 'allow', updatedInput: input };
+              },
+            }
+          : {}),
         ...(resume ? { resume } : {}),
         ...(this.executable ? { pathToClaudeCodeExecutable: this.executable } : {}),
       };

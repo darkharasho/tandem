@@ -16,6 +16,10 @@ export interface Workspace {
   createdAt: string;
   updatedAt: string;
   boards: BoardRef[];
+  /** A project folder (often a git repo) the AI works in: it can read, edit and run commands there. */
+  folder?: string;
+  /** Run the AI's shell commands in this workspace without asking each time. */
+  autoApproveShell?: boolean;
 }
 
 export interface WorkspaceSummary {
@@ -23,6 +27,7 @@ export interface WorkspaceSummary {
   name: string;
   updatedAt: string;
   boardCount: number;
+  folder?: string;
 }
 
 export interface Viewport {
@@ -268,8 +273,9 @@ export interface PlanRun {
 
 /** Something the agent did to the board during a turn, shown as a chip in the rail. */
 export interface ActivityItem {
-  kind: 'created' | 'updated' | 'renamed' | 'deleted' | 'done';
-  /** Exactly one of artifactId / itemId is set. */
+  /** file / command: work in the workspace's project folder (title is the path or the command). */
+  kind: 'created' | 'updated' | 'renamed' | 'deleted' | 'done' | 'file' | 'command';
+  /** For board changes, exactly one of artifactId / itemId is set. */
   artifactId?: string;
   itemId?: string;
   title: string;
@@ -309,7 +315,19 @@ export type AgentEvent = { workspaceId: string; boardId: string } & (
   | { type: 'items'; items: BoardItem[]; removed?: string[] }
   | { type: 'busy'; busy: boolean }
   | { type: 'done'; message: ConversationMessage }
+  | { type: 'approval'; request: ApprovalRequest }
+  | { type: 'approvalDone'; id: string }
 );
+
+/** A shell command the AI wants to run in the project folder, waiting for the user. */
+export interface ApprovalRequest {
+  id: string;
+  command: string;
+  description?: string;
+}
+
+/** allow: this once. always: this and later commands in the workspace. */
+export type ApprovalDecision = 'allow' | 'always' | 'deny';
 
 /** The API the preload script exposes on `window.tandem`. */
 /** Auto-update progress, pushed from main as it changes. */
@@ -320,8 +338,26 @@ export interface UpdateState {
   message?: string;
 }
 
+/** GitHub sign-in, pushed from main as it changes. */
+export interface GitHubState {
+  /** False when this build has no OAuth app to sign in with. */
+  configured: boolean;
+  user?: { login: string; avatarUrl?: string };
+  /** Waiting for the user to enter this code on GitHub. */
+  pending?: { userCode: string; verificationUri: string; expiresAt: number };
+  error?: string;
+}
+
 export interface TandemApi {
   platform: string;
+  github: {
+    state(): Promise<GitHubState>;
+    /** Shows a code and opens GitHub; sign-in finishes in the background (see onState). */
+    signIn(): Promise<GitHubState>;
+    cancel(): Promise<GitHubState>;
+    signOut(): Promise<GitHubState>;
+    onState(cb: (state: GitHubState) => void): () => void;
+  };
   updates: {
     version(): Promise<string>;
     state(): Promise<UpdateState>;
@@ -337,6 +373,9 @@ export interface TandemApi {
     get(id: string): Promise<Workspace>;
     rename(id: string, name: string): Promise<Workspace>;
     remove(id: string): Promise<void>;
+    /** Asks for a folder; opens the workspace linked to it or makes one. Null if cancelled. */
+    openFolder(): Promise<Workspace | null>;
+    setAutoApproveShell(id: string, on: boolean): Promise<Workspace>;
   };
   boards: {
     create(workspaceId: string, name: string): Promise<Board>;
@@ -354,6 +393,10 @@ export interface TandemApi {
     running(workspaceId: string, boardId: string): Promise<boolean>;
     /** Forgets the history and starts a fresh session. */
     reset(workspaceId: string, boardId: string): Promise<void>;
+    /** Answers an approval request. */
+    approve(workspaceId: string, boardId: string, requestId: string, decision: ApprovalDecision): Promise<void>;
+    /** Approval requests still waiting on this board (after switching back to it). */
+    pendingApprovals(workspaceId: string, boardId: string): Promise<ApprovalRequest[]>;
     onEvent(cb: (e: AgentEvent) => void): () => void;
   };
   plans: {

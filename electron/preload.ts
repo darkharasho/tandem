@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AgentEvent, TandemApi, UpdateState } from '../shared/types';
+import type { AgentEvent, GitHubState, TandemApi, UpdateState } from '../shared/types';
 import { artifactUrl } from './services/artifactDocument';
 
 type Envelope<T> = { ok: true; value: T } | { ok: false; code: string; message: string };
@@ -12,6 +12,17 @@ async function call<T>(channel: string, ...args: unknown[]): Promise<T> {
 
 const api: TandemApi = {
   platform: process.platform,
+  github: {
+    state: () => call('github:state'),
+    signIn: () => call('github:signIn'),
+    cancel: () => call('github:cancel'),
+    signOut: () => call('github:signOut'),
+    onState: (cb) => {
+      const listener = (_e: Electron.IpcRendererEvent, s: GitHubState) => cb(s);
+      ipcRenderer.on('github:state', listener);
+      return () => ipcRenderer.removeListener('github:state', listener);
+    },
+  },
   updates: {
     version: () => ipcRenderer.invoke('update:version'),
     state: () => ipcRenderer.invoke('update:state'),
@@ -30,6 +41,8 @@ const api: TandemApi = {
     get: (id) => call('workspaces:get', id),
     rename: (id, name) => call('workspaces:rename', id, name),
     remove: (id) => call('workspaces:remove', id),
+    openFolder: () => call('workspaces:openFolder'),
+    setAutoApproveShell: (id, on) => call('workspaces:setAutoApproveShell', id, on),
   },
   boards: {
     create: (ws, name) => call('boards:create', ws, name),
@@ -45,6 +58,8 @@ const api: TandemApi = {
     stop: (ws, board) => call('agent:stop', ws, board),
     running: (ws, board) => call('agent:running', ws, board),
     reset: (ws, board) => call('agent:reset', ws, board),
+    approve: (ws, board, id, decision) => call('agent:approve', ws, board, id, decision),
+    pendingApprovals: (ws, board) => call('agent:pendingApprovals', ws, board),
     onEvent: (cb) => {
       const listener = (_e: Electron.IpcRendererEvent, ev: AgentEvent) => cb(ev);
       ipcRenderer.on('agent:event', listener);

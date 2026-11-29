@@ -102,6 +102,89 @@ describe('AgentRunner', () => {
     expect(options.resume).toBeUndefined();
   });
 
+  describe('in a project folder', () => {
+    type CanUse = (tool: string, input: Record<string, unknown>, o: { signal: AbortSignal }) => Promise<{ behavior: string; message?: string }>;
+    let folder: string;
+    let pws: string;
+    let pboard: string;
+    beforeEach(async () => {
+      folder = await fs.mkdtemp(path.join(os.tmpdir(), 'tandem-project-'));
+      const w = await store.create('Repo', folder);
+      pws = w.id;
+      pboard = w.boards[0].id;
+    });
+    afterEach(() => fs.rm(folder, { recursive: true, force: true }));
+
+    /** Plays a turn whose "model" calls canUseTool once and records the answer. */
+    async function turnWith(tool: string, input: Record<string, unknown>, answer?: (r: AgentRunner) => void) {
+      let result: { behavior: string; message?: string } | undefined;
+      const r = runner(
+        fake([
+          init('s1'),
+          async (args: { options: Record<string, unknown> }) => {
+            const p = (args.options.canUseTool as CanUse)(tool, input, { signal: (args.options.abortController as AbortController).signal });
+            if (answer) setTimeout(() => answer(r), 5);
+            result = await p;
+          },
+          ok,
+        ]),
+      );
+      r.setEnv(() => ({ GH_TOKEN: 't0ken' }));
+      await r.send(pws, pboard, 'implement it');
+      const d = await done();
+      return { r, result: result!, d };
+    }
+
+    it('gives the agent file and shell tools in the folder, with GitHub env', async () => {
+      await turnWith('Read', { file_path: path.join(folder, 'a.ts') });
+      const { options } = calls[0];
+      expect(options.cwd).toBe(folder);
+      expect(options.tools).toEqual(expect.arrayContaining(['Read', 'Edit', 'Write', 'Bash']));
+      expect(options.permissionMode).toBe('default');
+      expect((options.env as Record<string, string>).GH_TOKEN).toBe('t0ken');
+      expect(options.systemPrompt).toMatch(/project folder/);
+    });
+
+    it('allows edits inside the folder and records them', async () => {
+      const { result, d } = await turnWith('Edit', { file_path: path.join(folder, 'src/a.ts') });
+      expect(result.behavior).toBe('allow');
+      expect(d.message.activity).toEqual([{ kind: 'file', title: path.join('src', 'a.ts') }]);
+    });
+
+    it('asks before a command and runs it once approved', async () => {
+      const { result, d } = await turnWith('Bash', { command: 'git status' }, (r) => {
+        const req = events.find((e) => e.type === 'approval') as Extract<AgentEvent, { type: 'approval' }>;
+        expect(r.pendingApprovals(pws, pboard)).toEqual([req.request]);
+        r.approve(pws, pboard, req.request.id, 'allow');
+      });
+      expect(result.behavior).toBe('allow');
+      expect(d.message.activity).toEqual([{ kind: 'command', title: 'git status' }]);
+      expect(events.some((e) => e.type === 'approvalDone')).toBe(true);
+      expect((await store.get(pws)).autoApproveShell).toBeUndefined();
+    });
+
+    it('"always" allows the command and later ones in the workspace', async () => {
+      await turnWith('Bash', { command: 'npm test' }, (r) => {
+        const req = events.find((e) => e.type === 'approval') as Extract<AgentEvent, { type: 'approval' }>;
+        r.approve(pws, pboard, req.request.id, 'always');
+      });
+      expect((await store.get(pws)).autoApproveShell).toBe(true);
+    });
+
+    it('a declined command is denied', async () => {
+      const { result } = await turnWith('Bash', { command: 'rm -rf build' }, (r) => {
+        const req = events.find((e) => e.type === 'approval') as Extract<AgentEvent, { type: 'approval' }>;
+        r.approve(pws, pboard, req.request.id, 'deny');
+      });
+      expect(result.behavior).toBe('deny');
+    });
+
+    it('stopping the turn declines a waiting command', async () => {
+      const { result } = await turnWith('Bash', { command: 'git push' }, (r) => r.stop(pws, pboard));
+      expect(result?.behavior ?? 'deny').toBe('deny');
+    });
+  });
+
   it('resumes the saved session next time', async () => {
     await store.updateConversation(ws, board, (c) => ({ ...c, sessionId: 'old' }));
     const r = runner(fake([init('old'), ok]));

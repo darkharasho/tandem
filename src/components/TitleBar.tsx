@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, FolderOpen, PanelRightOpen, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, FolderGit2, FolderOpen, PanelRightOpen, Pencil, Plus, Terminal, Trash2, X } from 'lucide-react';
 import type { Workspace, WorkspaceSummary } from '../../shared/types';
 import { InlineEdit } from './InlineEdit';
 import { UpdatePill } from './UpdatePill';
+import { GitHubButton } from './GitHubButton';
 
 interface Props {
   platform: string;
@@ -14,6 +15,8 @@ interface Props {
   onToggleRail: () => void;
   onSelectWorkspace: (id: string) => void;
   onCreateWorkspace: (name: string) => void;
+  onOpenFolder: () => void;
+  onSetAutoApproveShell: (on: boolean) => void;
   onRenameWorkspace: (name: string) => void;
   onRemoveWorkspace: () => void;
   onSelectBoard: (id: string) => void;
@@ -98,6 +101,8 @@ export function TitleBar(p: Props) {
 
       <UpdatePill />
 
+      <GitHubButton />
+
       {!p.railOpen && (
         <button
           className="no-drag flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] text-fg-2 hover:bg-s2 hover:text-fg"
@@ -143,7 +148,9 @@ function WorkspaceMenu(p: Props) {
         onClick={() => (open ? close() : setOpen(true))}
         aria-haspopup="menu"
         aria-expanded={open}
+        title={p.workspace.folder}
       >
+        {p.workspace.folder && <FolderGit2 size={13} className="shrink-0 text-accent" />}
         <span className="truncate">{p.workspace.name}</span>
         <ChevronDown size={13} className="shrink-0 text-fg-3" />
       </button>
@@ -166,7 +173,10 @@ function WorkspaceMenu(p: Props) {
                 }}
               >
                 <span className="w-3.5 shrink-0 text-accent">{w.id === p.workspace.id && <Check size={13} />}</span>
-                <span className="flex-1 truncate">{w.name}</span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate">{w.name}</span>
+                  {w.folder && <span className="truncate font-mono text-[10.5px] text-fg-3" title={w.folder}>{w.folder}</span>}
+                </span>
                 <span className="font-mono text-[10.5px] text-fg-3">{w.boardCount}</span>
               </button>
             ))}
@@ -196,7 +206,25 @@ function WorkspaceMenu(p: Props) {
               />
             ) : (
               <>
-                <MenuAction icon={<Plus size={13} />} label="New workspace" onClick={() => setMode('new')} />
+                <MenuAction icon={<Plus size={13} />} label="New blank workspace" onClick={() => setMode('new')} />
+                <MenuAction
+                  icon={<FolderOpen size={13} />}
+                  label="Open folder…"
+                  onClick={() => {
+                    close();
+                    p.onOpenFolder();
+                  }}
+                />
+                {p.workspace.folder && (
+                  <MenuAction
+                    icon={<Terminal size={12} />}
+                    label={p.workspace.autoApproveShell ? 'Ask before running commands' : 'Run commands without asking'}
+                    onClick={() => {
+                      p.onSetAutoApproveShell(!p.workspace.autoApproveShell);
+                      close();
+                    }}
+                  />
+                )}
                 <MenuAction icon={<Pencil size={12} />} label="Rename this workspace" onClick={() => setMode('rename')} />
                 {p.workspaces.length > 1 && (
                   <ConfirmMenuAction
@@ -212,10 +240,10 @@ function WorkspaceMenu(p: Props) {
           </div>
           <div
             className="flex items-center gap-1.5 border-t border-hairline px-3 py-2 font-mono text-[10.5px] text-fg-3"
-            title={p.storeRoot}
+            title={p.workspace.folder ? `Project folder: ${p.workspace.folder}` : `Saved in ${p.storeRoot}`}
           >
-            <FolderOpen size={11} className="shrink-0" />
-            <span className="truncate select-text">{p.storeRoot}</span>
+            {p.workspace.folder ? <FolderGit2 size={11} className="shrink-0 text-accent" /> : <FolderOpen size={11} className="shrink-0" />}
+            <span className="truncate select-text">{p.workspace.folder ?? p.storeRoot}</span>
           </div>
         </div>
       )}

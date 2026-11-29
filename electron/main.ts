@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, screen, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage, screen, session, shell } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,7 @@ import { AgentRunner, BusyError } from './services/agent/runner';
 import { claudeExecutable } from './services/agent/claudeBinary';
 import { registerUpdater } from './services/updater';
 import { ignoreBrokenPipes } from './services/brokenPipe';
+import { GITHUB_CLIENT_ID, GitHubAuth, type StoredAuth } from './services/github';
 import { MIN_H, MIN_W, defaultBounds, isVisibleOn, loadWindowState, saveWindowState } from './services/windowState';
 import {
   ARTIFACT_CSP,
@@ -16,7 +17,7 @@ import {
   exportDocument,
   parseArtifactUrl,
 } from './services/artifactDocument';
-import type { Frame, NewArtifact, Viewport, NewNote, NotePatch, NewItem, ItemPatch, PlanDoc } from '../shared/types';
+import type { ApprovalDecision, Frame, NewArtifact, Viewport, NewNote, NotePatch, NewItem, ItemPatch, PlanDoc } from '../shared/types';
 import type { DiagramLayout } from '../shared/diagram';
 
 ignoreBrokenPipes();
@@ -42,6 +43,32 @@ const agent = new AgentRunner(
   undefined,
   app.isPackaged ? claudeExecutable() : undefined,
 );
+
+// GitHub sign-in for project workspaces. The token is stored only when the OS
+// can encrypt it (safeStorage); otherwise it lasts until Tandem quits.
+let github: GitHubAuth;
+function createGitHub(): GitHubAuth {
+  const file = path.join(app.getPath('userData'), 'github-auth.bin');
+  const auth = new GitHubAuth({
+    clientId: process.env.TANDEM_GITHUB_CLIENT_ID || GITHUB_CLIENT_ID,
+    fetch: (url, init) => fetch(url, init),
+    load: async () => {
+      if (!safeStorage.isEncryptionAvailable()) return null;
+      const data = await fs.readFile(file).catch(() => null);
+      return data ? (JSON.parse(safeStorage.decryptString(data)) as StoredAuth) : null;
+    },
+    save: async (a) => {
+      if (safeStorage.isEncryptionAvailable()) await fs.writeFile(file, safeStorage.encryptString(JSON.stringify(a)), { mode: 0o600 });
+    },
+    clear: () => fs.rm(file, { force: true }),
+    openUrl: (url) => void shell.openExternal(url),
+  });
+  auth.onState((s) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('github:state', s);
+  });
+  agent.setEnv(() => auth.env());
+  return auth;
+}
 
 // Must happen before `ready`. `standard` gives artifact documents a normal URL
 // model; they still get an opaque origin because the iframe is sandboxed.
@@ -166,12 +193,25 @@ function handle<A extends unknown[], T>(channel: string, fn: (...args: A) => Pro
 }
 
 function registerIpc() {
+  handle('github:state', () => github.getState());
+  handle('github:signIn', () => github.signIn());
+  handle('github:cancel', () => github.cancel());
+  handle('github:signOut', () => github.signOut());
   handle('workspaces:root', () => store.root);
   handle('workspaces:list', () => store.list());
   handle('workspaces:create', (name: string) => store.create(name));
   handle('workspaces:get', (id: string) => store.get(id));
   handle('workspaces:rename', (id: string, name: string) => store.rename(id, name));
   handle('workspaces:remove', (id: string) => store.remove(id));
+  // Picks a project folder: opens the workspace already linked to it, or makes one named after it.
+  handle('workspaces:openFolder', async () => {
+    const opts = { title: 'Open a project folder', properties: ['openDirectory', 'createDirectory'] as ('openDirectory' | 'createDirectory')[] };
+    const res = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts);
+    const folder = res.filePaths[0];
+    if (res.canceled || !folder) return null;
+    return (await store.findByFolder(folder)) ?? store.create(path.basename(folder) || folder, folder);
+  });
+  handle('workspaces:setAutoApproveShell', (id: string, on: boolean) => store.setAutoApproveShell(id, on === true));
   handle('boards:create', (ws: string, name: string) => store.createBoard(ws, name));
   handle('boards:get', (ws: string, id: string) => store.getBoard(ws, id));
   handle('boards:rename', (ws: string, id: string, name: string) => store.renameBoard(ws, id, name));
@@ -226,6 +266,8 @@ function registerIpc() {
   handle('agent:stop', (ws: string, board: string) => agent.stop(ws, board));
   handle('agent:running', (ws: string, board: string) => agent.isRunning(ws, board));
   handle('agent:reset', (ws: string, board: string) => agent.reset(ws, board));
+  handle('agent:approve', (ws: string, board: string, id: string, d: ApprovalDecision) => agent.approve(ws, board, id, d));
+  handle('agent:pendingApprovals', (ws: string, board: string) => agent.pendingApprovals(ws, board));
   handle('artifacts:layout', (ws: string, board: string, id: string) => store.readArtifactLayout(ws, board, id));
   handle('artifacts:saveLayout', (ws: string, board: string, id: string, layout: DiagramLayout) =>
     store.saveArtifactLayout(ws, board, id, layout),
@@ -235,6 +277,7 @@ function registerIpc() {
 app.whenReady().then(() => {
   lockDownSession();
   registerArtifactProtocol();
+  github = createGitHub();
   registerIpc();
   registerUpdater(() => mainWindow);
   createWindow();

@@ -84,6 +84,19 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // "Always allow here" on a command changes the workspace in main; pick that up.
+  const workspaceId = workspace?.id;
+  useEffect(() => {
+    if (!workspaceId) return;
+    return api.agent.onEvent((e) => {
+      if (e.type !== 'approvalDone' || e.workspaceId !== workspaceId) return;
+      api.workspaces
+        .get(workspaceId)
+        .then((ws) => setWorkspace((cur) => (cur?.id === ws.id ? ws : cur)))
+        .catch(() => undefined);
+    });
+  }, [workspaceId]);
+
   const run = (fn: () => Promise<unknown>) => () => void fn().catch(fail);
   const updateBoard = useCallback((update: (b: Board) => Board) => setBoard((b) => (b ? update(b) : b)), []);
 
@@ -112,6 +125,17 @@ export default function App() {
             const ws = await api.workspaces.create(name);
             await refreshList();
             await openBoard(ws);
+          })()
+        }
+        onOpenFolder={run(async () => {
+          const ws = await api.workspaces.openFolder();
+          if (!ws) return;
+          await refreshList();
+          await openBoard(ws, readLast().boards?.[ws.id]);
+        })}
+        onSetAutoApproveShell={(on) =>
+          run(async () => {
+            setWorkspace(await api.workspaces.setAutoApproveShell(workspace.id, on));
           })()
         }
         onRenameWorkspace={(name) =>

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ArrowUp, Check, ChevronDown, Eraser, FilePen, FilePlus2, ListChecks, MessageSquare, PanelRightClose, Send, Square, Tag, Trash2 } from 'lucide-react';
-import type { ActivityItem, ConversationMessage, Note } from '../../shared/types';
+import { ArrowUp, Check, ChevronDown, Eraser, FileCode2, FilePen, FilePlus2, ListChecks, MessageSquare, PanelRightClose, Send, Square, Tag, Terminal, Trash2 } from 'lucide-react';
+import type { ActivityItem, ApprovalDecision, ApprovalRequest, ConversationMessage, Note } from '../../shared/types';
 import { noteNumber, useNotes } from '../lib/notesStore';
 import { revealArtifact, revealItem, revealNote } from './BoardView';
 
@@ -33,6 +33,8 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
   const stick = useRef(true);
   // A running plan keeps the board busy between its steps' turns too.
   const [planBusy, setPlanBusy] = useState(false);
+  // Shell commands the AI is waiting to run (project workspaces).
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const running = live !== null || planBusy;
 
   // Load this board's history (and whether a reply is still in flight).
@@ -42,10 +44,16 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
     setLive(null);
     setPlanBusy(false);
     setNotice(null);
-    Promise.all([api.agent.conversation(workspaceId, boardId), api.agent.running(workspaceId, boardId)])
-      .then(([c, isRunning]) => {
+    setApprovals([]);
+    Promise.all([
+      api.agent.conversation(workspaceId, boardId),
+      api.agent.running(workspaceId, boardId),
+      api.agent.pendingApprovals(workspaceId, boardId),
+    ])
+      .then(([c, isRunning, waiting]) => {
         if (!alive) return;
         setMessages(c.messages);
+        setApprovals(waiting);
         // Switched back mid-reply: earlier deltas went to the other view; show progress from here on.
         if (isRunning) setLive({ id: 'pending', text: '', activity: [] });
         // …and if that was a plan, stay busy until its run ends.
@@ -79,6 +87,13 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
             break;
           case 'busy':
             setPlanBusy(e.busy);
+            break;
+          case 'approval':
+            setApprovals((a) => (a.some((x) => x.id === e.request.id) ? a : [...a, e.request]));
+            stick.current = true;
+            break;
+          case 'approvalDone':
+            setApprovals((a) => a.filter((x) => x.id !== e.id));
             break;
         }
       }),
@@ -181,6 +196,15 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
 
       <div className="shrink-0 p-3 pt-0">
         {notice && <div className="mb-2 px-1 text-[12px] text-danger select-text">{notice}</div>}
+        {approvals.map((r) => (
+          <ApprovalCard
+            key={r.id}
+            request={r}
+            onDecide={(d) =>
+              void api.agent.approve(workspaceId, boardId, r.id, d).catch((err: unknown) => setNotice(err instanceof Error ? err.message : String(err)))
+            }
+          />
+        ))}
         {openNotes.length > 0 && (
           <NotesTray notes={openNotes} all={allNotes} running={running} hasDraft={!!draft.trim()} onSend={() => void send(openNotes.map((n) => n.id))} />
         )}
@@ -272,7 +296,37 @@ function LiveReply({ live }: { live: Live }) {
             />
           ))}
         </span>
-        {live.activity.length ? 'Working on the board' : 'Thinking'}
+        {live.activity.length ? (live.activity.some((i) => !onBoard(i) && i.kind !== 'deleted') ? 'Working' : 'Working on the board') : 'Thinking'}
+      </div>
+    </div>
+  );
+}
+
+/** A command the AI wants to run in the project folder: run it, allow all commands here, or decline. */
+function ApprovalCard({ request, onDecide }: { request: ApprovalRequest; onDecide: (d: ApprovalDecision) => void }) {
+  return (
+    <div className="mb-2 rounded-xl border border-accent/40 bg-s2 p-2.5" role="alertdialog" aria-label="Run this command?">
+      <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] text-fg-2">
+        <Terminal size={12} className="text-accent" />
+        {request.description || 'Run this command?'}
+      </div>
+      <pre className="mb-2 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-md bg-s0 px-2 py-1.5 font-mono text-[11.5px] text-fg select-text">
+        {request.command}
+      </pre>
+      <div className="flex flex-wrap gap-1.5">
+        <button className="h-7 rounded-md bg-accent px-2.5 text-[12px] font-medium text-s0 hover:bg-accent-hover" onClick={() => onDecide('allow')}>
+          Run
+        </button>
+        <button
+          className="h-7 rounded-md border border-subtle px-2.5 text-[12px] text-fg-2 hover:bg-s4 hover:text-fg"
+          onClick={() => onDecide('always')}
+          title="Run this and later commands in this workspace without asking (change it in the workspace menu)"
+        >
+          Always allow here
+        </button>
+        <button className="h-7 rounded-md px-2.5 text-[12px] text-fg-3 hover:bg-s4 hover:text-danger" onClick={() => onDecide('deny')}>
+          Don't run
+        </button>
       </div>
     </div>
   );
@@ -284,14 +338,19 @@ const ACTIVITY_ICON = {
   renamed: <Tag size={11} />,
   deleted: <Trash2 size={11} />,
   done: <Check size={11} />,
+  file: <FileCode2 size={11} />,
+  command: <Terminal size={11} />,
 };
-const ACTIVITY_VERB = { created: 'Created', updated: 'Updated', renamed: 'Renamed', deleted: 'Deleted', done: 'Finished' };
+const ACTIVITY_VERB = { created: 'Created', updated: 'Updated', renamed: 'Renamed', deleted: 'Deleted', done: 'Finished', file: 'Edited', command: 'Ran' };
+/** Board changes can be shown on the board; file edits and commands can't. */
+const onBoard = (i: ActivityItem) => i.kind !== 'deleted' && i.kind !== 'file' && i.kind !== 'command';
+const activityKey = (i: ActivityItem) => `${i.kind}:${i.artifactId ?? i.itemId ?? i.title}`;
 
 function Activity({ items }: { items: ActivityItem[] }) {
   // Collapse repeats (several edits to one artifact) into a single chip.
   const seen = new Map<string, ActivityItem>();
   for (const i of items) {
-    const k = `${i.kind}:${i.artifactId ?? i.itemId}`;
+    const k = activityKey(i);
     seen.delete(k);
     seen.set(k, i);
   }
@@ -299,21 +358,23 @@ function Activity({ items }: { items: ActivityItem[] }) {
     <div className="flex flex-wrap gap-1.5">
       {[...seen.values()].map((i) => (
         <button
-          key={`${i.kind}:${i.artifactId ?? i.itemId}`}
+          key={activityKey(i)}
           className={`flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[11.5px] ${
             i.kind === 'deleted'
               ? 'cursor-default border-subtle text-fg-3'
-              : 'border-accent/30 bg-accent-dim text-fg-2 hover:border-accent/60 hover:text-fg'
+              : onBoard(i)
+                ? 'border-accent/30 bg-accent-dim text-fg-2 hover:border-accent/60 hover:text-fg'
+                : 'cursor-default border-subtle text-fg-2'
           }`}
           onClick={() => {
-            if (i.kind === 'deleted') return;
+            if (!onBoard(i)) return;
             if (i.itemId) revealItem(i.itemId);
             else if (i.artifactId) revealArtifact(i.artifactId);
           }}
-          title={i.kind === 'deleted' ? undefined : 'Show on the board'}
+          title={onBoard(i) ? 'Show on the board' : i.title}
         >
           <span className={i.kind === 'deleted' ? '' : 'text-accent'}>{ACTIVITY_ICON[i.kind]}</span>
-          <span className="truncate">
+          <span className={`truncate ${i.kind === 'command' ? 'font-mono' : ''}`}>
             {ACTIVITY_VERB[i.kind]} <span className="text-fg">{i.title}</span>
           </span>
         </button>

@@ -334,7 +334,7 @@ export class WorkspaceStore {
       if (!e.isDirectory() || !ID_RE.test(e.name)) continue;
       try {
         const ws = await this.get(e.name);
-        out.push({ id: ws.id, name: ws.name, updatedAt: ws.updatedAt, boardCount: ws.boards.length });
+        out.push({ id: ws.id, name: ws.name, updatedAt: ws.updatedAt, boardCount: ws.boards.length, ...(ws.folder ? { folder: ws.folder } : {}) });
       } catch (err) {
         // A stray folder or a half-written workspace shouldn't hide the rest.
         if (err instanceof StoreError) continue;
@@ -353,8 +353,11 @@ export class WorkspaceStore {
   }
 
   /** Creates a workspace with one empty board, so it opens straight onto a canvas. */
-  async create(name: string): Promise<Workspace> {
+  async create(name: string, folder?: string): Promise<Workspace> {
     const clean = cleanName(name);
+    if (folder !== undefined && (typeof folder !== 'string' || !path.isAbsolute(folder))) {
+      throw new StoreError('invalid_input', 'The project folder must be an absolute path');
+    }
     const id = makeId(clean);
     const at = this.stamp();
     const board = this.newBoard('Board 1', at);
@@ -365,6 +368,7 @@ export class WorkspaceStore {
       createdAt: at,
       updatedAt: at,
       boards: [{ id: board.id, name: board.name }],
+      ...(folder ? { folder: path.resolve(folder) } : {}),
     };
     await writeJsonAtomic(this.boardFile(id, board.id), board);
     await writeJsonAtomic(this.wsFile(id), ws);
@@ -376,6 +380,26 @@ export class WorkspaceStore {
     return this.withLock(id, async () => {
       const ws = await this.get(id);
       const next = { ...ws, name: clean, updatedAt: this.stamp() };
+      await writeJsonAtomic(this.wsFile(id), next);
+      return next;
+    });
+  }
+
+  /** The workspace already linked to this folder, if any. */
+  async findByFolder(folder: string): Promise<Workspace | null> {
+    const want = path.resolve(folder);
+    for (const w of await this.list()) {
+      if (w.folder && path.resolve(w.folder) === want) return this.get(w.id);
+    }
+    return null;
+  }
+
+  async setAutoApproveShell(id: string, on: boolean): Promise<Workspace> {
+    return this.withLock(id, async () => {
+      const ws = await this.get(id);
+      const next: Workspace = { ...ws, updatedAt: this.stamp() };
+      if (on) next.autoApproveShell = true;
+      else delete next.autoApproveShell;
       await writeJsonAtomic(this.wsFile(id), next);
       return next;
     });

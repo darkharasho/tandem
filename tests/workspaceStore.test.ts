@@ -96,6 +96,27 @@ describe('workspaces', () => {
   });
 });
 
+describe('project folders', () => {
+  it('links a workspace to a folder, finds it again and lists it', async () => {
+    const ws = await store.create('repo', '/home/me/code/repo/');
+    expect(ws.folder).toBe('/home/me/code/repo');
+    expect((await store.findByFolder('/home/me/code/repo'))?.id).toBe(ws.id);
+    expect(await store.findByFolder('/home/me/code/other')).toBeNull();
+    expect((await store.list())[0].folder).toBe('/home/me/code/repo');
+  });
+
+  it('rejects a relative folder', async () => {
+    await expect(store.create('x', 'code/repo')).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+
+  it('toggles shell auto-approval', async () => {
+    const ws = await store.create('repo', '/tmp/repo');
+    expect((await store.setAutoApproveShell(ws.id, true)).autoApproveShell).toBe(true);
+    expect((await store.get(ws.id)).autoApproveShell).toBe(true);
+    expect('autoApproveShell' in (await store.setAutoApproveShell(ws.id, false))).toBe(false);
+  });
+});
+
 describe('boards', () => {
   it('creates, renames and removes boards, keeping workspace.json in sync', async () => {
     const ws = await store.create('W');
