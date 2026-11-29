@@ -6,6 +6,7 @@ import { StoreError, WorkspaceStore } from './services/workspaceStore';
 import { AgentRunner, BusyError } from './services/agent/runner';
 import { claudeExecutable } from './services/agent/claudeBinary';
 import { registerUpdater } from './services/updater';
+import { ignoreBrokenPipes } from './services/brokenPipe';
 import { MIN_H, MIN_W, defaultBounds, isVisibleOn, loadWindowState, saveWindowState } from './services/windowState';
 import {
   ARTIFACT_CSP,
@@ -17,6 +18,8 @@ import {
 } from './services/artifactDocument';
 import type { Frame, NewArtifact, Viewport, NewNote, NotePatch, NewItem, ItemPatch, PlanDoc } from '../shared/types';
 import type { DiagramLayout } from '../shared/diagram';
+
+ignoreBrokenPipes();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
