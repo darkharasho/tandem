@@ -4,6 +4,7 @@ import {
   EMPTY_PRESENCE,
   bubbleTail,
   cursorPoint,
+  cursorSpot,
   edgeMarker,
   followFrame,
   reducePresence,
@@ -109,6 +110,18 @@ describe('cursorPoint', () => {
       { type: 'progress', label: 'x', tool: 'update_artifact', target: { id: 'a1' } },
     );
     expect(cursorPoint(p, find)).toEqual({ x: 500, y: 100 });
+  });
+});
+
+describe('cursorSpot', () => {
+  const find = (id: string) => (id === 'a1' ? B : undefined);
+  it('has no spot while the AI has not touched anything on the board', () => {
+    expect(cursorSpot(run(start, { type: 'progress', label: 'Preparing a command', tool: 'Bash' }), find, null)).toBeNull();
+  });
+  it('stays at its last real spot when the target goes away', () => {
+    const p = run(start, { type: 'progress', label: 'Preparing a command', tool: 'Bash' });
+    expect(cursorSpot(p, find, { x: 5, y: 6 })).toEqual({ x: 5, y: 6 });
+    expect(cursorSpot(run(start, { type: 'progress', label: 'x', tool: 'read_artifact', target: { id: 'a1' } }), find, { x: 5, y: 6 })).toEqual({ x: 500, y: 100 });
   });
 });
 

@@ -4,6 +4,7 @@ import type { Workspace, WorkspaceSummary } from '../../shared/types';
 import { InlineEdit } from './InlineEdit';
 import { UpdatePill } from './UpdatePill';
 import { GitHubButton } from './GitHubButton';
+import { BranchPill } from './BranchPill';
 
 interface Props {
   platform: string;
@@ -23,6 +24,7 @@ interface Props {
   onCreateBoard: () => void;
   onRenameBoard: (id: string, name: string) => void;
   onRemoveBoard: (id: string) => void;
+  onShowPlan: (boardId: string, planId: string) => void;
 }
 
 export function TitleBar(p: Props) {
@@ -43,6 +45,7 @@ export function TitleBar(p: Props) {
       <div className="h-4 w-px bg-subtle" />
 
       <WorkspaceMenu {...p} />
+      {p.workspace.folder && <BranchPill workspaceId={p.workspace.id} onShowPlan={p.onShowPlan} />}
 
       <div className="h-4 w-px bg-subtle" />
 

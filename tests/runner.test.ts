@@ -29,6 +29,7 @@ const text = (t: string) => ({ type: 'stream_event', parent_tool_use_id: null, e
 const blockStart = { type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_start' } };
 const init = (id: string) => ({ type: 'system', subtype: 'init', session_id: id });
 const ok = { type: 'result', subtype: 'success', is_error: false, result: '' };
+type CanUse = (tool: string, input: Record<string, unknown>, o: { signal: AbortSignal }) => Promise<{ behavior: string; message?: string }>;
 
 /** A fake `query`: each call plays the next script (an array of messages, or an Error to throw). */
 function fake(...scripts: (unknown[] | Error)[]): () => Promise<QueryFn> {
@@ -292,7 +293,6 @@ describe('AgentRunner', () => {
   });
 
   describe('in a project folder', () => {
-    type CanUse = (tool: string, input: Record<string, unknown>, o: { signal: AbortSignal }) => Promise<{ behavior: string; message?: string }>;
     let folder: string;
     let pws: string;
     let pboard: string;
@@ -860,6 +860,52 @@ describe('plans in a git project', () => {
       expect(run.steps.s1.status).toBe('done');
       expect(run.steps.s1.checks).toBeUndefined();
     });
+
+    it("lets the AI run an approved check itself without asking again, but asks for anything else", async () => {
+      const { w, b } = await withChecks();
+      const plan = await store.createArtifact(w.id, b, { kind: 'plan', title: 'P', source: JSON.stringify({ steps: ['Test it'] }), frame });
+      const answers: string[] = [];
+      const use = (command: string) => async (args: { options: Record<string, unknown> }) => {
+        const signal = (args.options.abortController as AbortController).signal;
+        answers.push((await (args.options.canUseTool as CanUse)('Bash', { command }, { signal })).behavior);
+      };
+      const r = runner(fake([init('s1'), use(' npm  run test'), use('npm run build'), text('Done.'), ok]));
+      events = [];
+      const approvals = () => events.filter((x): x is Extract<AgentEvent, { type: 'approval' }> => x.type === 'approval');
+      const nth = (n: number) =>
+        new Promise<Extract<AgentEvent, { type: 'approval' }>>((resolve) => {
+          const check = () => (approvals().length >= n ? resolve(approvals()[n - 1]) : setTimeout(check, 2));
+          check();
+        });
+      await r.runPlan(w.id, b, plan.id);
+      r.approve(w.id, b, (await nth(1)).request.id, 'allow');
+      const second = await nth(2);
+      expect(second.request.command).toBe('npm run build');
+      r.approve(w.id, b, second.request.id, 'deny');
+      await idle();
+      expect(answers).toEqual(['allow', 'deny']);
+      expect(approvals()).toHaveLength(2);
+    });
+  });
+
+  it('goes back to the plan\'s branch when resumed from another one', async () => {
+    const w = await store.create('P', repo);
+    const b = w.boards[0].id;
+    const plan = await store.createArtifact(w.id, b, { kind: 'plan', title: 'Plan: Build it', source: JSON.stringify({ steps: ['Add a module'] }), frame });
+    const r = runner(fake([init('s1'), put('mod.ts', 'export {}\n'), text('Added.'), ok], [put('app.ts', 'v2\n'), text('Bumped.'), ok]));
+    events = [];
+    await r.runPlan(w.id, b, plan.id);
+    await idle();
+    await sh('switch', '-q', 'main');
+    const { plan: doc } = await store.readPlan(w.id, b, plan.id);
+    await store.editPlan(w.id, b, plan.id, { ...doc, steps: [...doc.steps, { id: 's2', title: 'Bump app' }] });
+    events = [];
+    await r.runPlan(w.id, b, plan.id);
+    await idle();
+
+    expect(await sh('branch', '--show-current')).toBe('feat/build-it');
+    expect((await sh('log', '--format=%s', 'main..feat/build-it')).split('\n')).toEqual(['step 2: Bump app', 'step 1: Add a module']);
+    expect(await sh('show', 'main:app.ts')).toBe('v1');
   });
 
   it('runs as before, without a branch, outside git', async () => {

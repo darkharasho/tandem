@@ -4,7 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StoreError, WorkspaceStore } from './services/workspaceStore';
 import { AgentRunner, BusyError } from './services/agent/runner';
-import { GitError } from './services/planGit';
+import { GitError, switchBranch } from './services/planGit';
+import { workspaceRepoStatus } from './services/repoStatus';
 import { claudeExecutable } from './services/agent/claudeBinary';
 import { registerUpdater } from './services/updater';
 import { ignoreBrokenPipes } from './services/brokenPipe';
@@ -214,6 +215,15 @@ function registerIpc() {
   ipcMain.on('window:close', () => mainWindow?.close());
   ipcMain.handle('window:isMaximized', () => Boolean(mainWindow?.isMaximized()));
   handle('github:state', () => github.getState());
+  handle('repo:status', (ws: string) => workspaceRepoStatus(store, ws));
+  handle('repo:switchToBase', async (ws: string) => {
+    const s = await workspaceRepoStatus(store, ws);
+    const plan = s?.plan;
+    if (!s || !plan) throw new StoreError('invalid_input', 'No plan is committing to the checked-out branch');
+    if (plan.state === 'running' || agent.isRunning(ws, plan.boardId)) throw new BusyError('Wait for the plan to stop first.');
+    const { folder } = await store.get(ws);
+    await switchBranch(folder!, plan.branch.base);
+  });
   handle('github:signIn', () => github.signIn());
   handle('github:cancel', () => github.cancel());
   handle('github:signOut', () => github.signOut());

@@ -102,6 +102,15 @@ export function cursorPoint(p: Presence, find: (id: string) => Frame | undefined
   return t.point ?? null;
 }
 
+/**
+ * Where to draw the cursor: at its target, else where it last was. Null
+ * (hidden) until the AI first works on something on the board, so it never
+ * floats in empty space while the AI reads files or prepares a command.
+ */
+export function cursorSpot(p: Presence, find: (id: string) => Frame | undefined, last: { x: number; y: number } | null): { x: number; y: number } | null {
+  return cursorPoint(p, find) ?? last;
+}
+
 /** How much of a growing draft's bottom to keep in view: where the writing is. */
 const DRAFT_STRIP = 240;
 /** Half the box kept in view around a free point. */

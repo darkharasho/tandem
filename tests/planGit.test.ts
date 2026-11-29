@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { branchSlug, commitStep, fileVersions, git, onBranch, revertStep, snapshot, startBranch, stepFiles } from '../electron/services/planGit';
+import { GitError, branchSlug, commitStep, fileVersions, git, onBranch, repoStatus, revertStep, snapshot, startBranch, stepFiles, switchBranch } from '../electron/services/planGit';
 
 let dir: string;
 const sh = async (...args: string[]) => (await git(dir, args)).out.trim();
@@ -185,5 +185,39 @@ describe('per-file review', () => {
     await revertStep(dir, 'feat/p', step.commit, 'Revert the rest', ['added.txt', 'blob.bin']);
     expect(await exists('added.txt')).toBe(false);
     expect(await status()).toEqual([]);
+  });
+});
+
+describe('repoStatus', () => {
+  it('reports the branch and how many files differ from HEAD, untracked included', async () => {
+    expect(await repoStatus(dir)).toEqual({ branch: 'main', changed: 0 });
+    await write('edit.txt', 'changed\n');
+    await write('new/a.txt', 'a\n');
+    await write('new/b.txt', 'b\n');
+    await fs.rm(path.join(dir, 'gone.txt'));
+    expect(await repoStatus(dir)).toEqual({ branch: 'main', changed: 4 });
+  });
+
+  it('is null outside a repo and has no branch when detached', async () => {
+    const plain = await fs.mkdtemp(path.join(os.tmpdir(), 'tandem-nogit-'));
+    expect(await repoStatus(plain)).toBeNull();
+    await fs.rm(plain, { recursive: true });
+    await sh('checkout', '-q', '--detach');
+    expect(await repoStatus(dir)).toEqual({ branch: null, changed: 0 });
+  });
+});
+
+describe('switchBranch', () => {
+  it('checks out an existing branch, keeping uncommitted work', async () => {
+    await startBranch(dir, 'Plan: X', 'p');
+    await write('mine.txt', 'edited\n');
+    await switchBranch(dir, 'main');
+    expect(await sh('branch', '--show-current')).toBe('main');
+    expect(await read('mine.txt')).toBe('edited\n');
+  });
+
+  it('refuses names that are not branches', async () => {
+    await expect(switchBranch(dir, 'nope')).rejects.toThrow(GitError);
+    await expect(switchBranch(dir, '--orphan=x')).rejects.toThrow(GitError);
   });
 });

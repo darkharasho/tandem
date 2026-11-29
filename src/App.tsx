@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import type { Board, Workspace, WorkspaceSummary } from '../shared/types';
 import { TitleBar } from './components/TitleBar';
-import { BoardView } from './components/BoardView';
+import { BoardView, revealArtifact } from './components/BoardView';
 import { ConversationRail } from './components/ConversationRail';
 
 const api = window.tandem;
@@ -167,6 +167,13 @@ export default function App() {
           await openWorkspace(list[0].id);
         })}
         onSelectBoard={(id) => run(() => openBoard(workspace, id))()}
+        onShowPlan={(boardId, planId) =>
+          run(async () => {
+            if (boardId !== board.id) await openBoard(workspace, boardId);
+            // Let the board mount before asking it to scroll.
+            setTimeout(() => revealArtifact(planId), boardId === board.id ? 0 : 250);
+          })()
+        }
         onCreateBoard={run(async () => {
           const b = await api.boards.create(workspace.id, `Board ${workspace.boards.length + 1}`);
           const ws = await api.workspaces.get(workspace.id);

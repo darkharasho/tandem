@@ -18,7 +18,7 @@ import { buildCanvasServer, CANVAS_SERVER, CANVAS_TOOL_NAMES } from './agentTool
 import { decideAccess, PROJECT_TOOLS } from './projectAccess';
 import { bareTool, toolLabel, toolTarget } from './progress';
 import { DraftTracker, StreamedInput } from './drafts';
-import { commitStep, fileVersions, onBranch, revertStep, snapshot, startBranch, type StepCommit } from '../planGit';
+import { commitStep, fileVersions, onBranch, revertStep, snapshot, startBranch, switchBranch, type StepCommit } from '../planGit';
 import { allPassed, checksFor, detectChecks, failureReport, runCheck, type Check } from '../planChecks';
 import { PROJECT_PROMPT, SYSTEM_PROMPT, boardNote, checksFixPrompt, itemsBlock, notesBlock, planStepPrompt, selectedBlock } from './prompt';
 
@@ -92,7 +92,12 @@ interface Run {
   plan?: string;
   /** Pause asked for: finish the current step, then stop. */
   pause?: boolean;
+  /** Commands the user already approved for this run (the plan's checks), so the AI can run them too without a second prompt. */
+  approved?: Set<string>;
 }
+
+/** A command as compared against approved ones: trimmed, with runs of whitespace collapsed. */
+const commandKey = (c: string) => c.trim().replace(/\s+/g, ' ');
 
 interface TurnResult {
   text: string;
@@ -288,6 +293,9 @@ export class AgentRunner {
               canUseTool: async (toolName: string, input: Record<string, unknown>, opts: { signal: AbortSignal }) => {
                 const auto = (await this.store.get(ws)).autoApproveShell === true;
                 let access = decideAccess(folder, toolName, input, auto);
+                if (access.behavior === 'ask' && run.approved?.has(commandKey(access.command))) {
+                  access = { behavior: 'allow', activity: { kind: 'command', title: access.command } };
+                }
                 if (access.behavior === 'ask') {
                   const decision = await this.ask(ws, board, { command: access.command, description: access.description }, opts.signal);
                   if (decision === 'always') await this.store.setAutoApproveShell(ws, true).catch(() => undefined);
@@ -571,15 +579,26 @@ export class AgentRunner {
 
   /**
    * The branch a plan commits to in a git project: made on its first run,
-   * reused after a pause. None (the run just edits files, as before) outside
-   * git, on a detached HEAD, or when the user has switched to another branch.
+   * reused after a pause (switching back to it if the user has checked out
+   * another branch). None (the run just edits files, as before) outside git,
+   * on a detached HEAD, or when git won't switch back.
    */
   private async planBranch(ws: string, board: string, planId: string): Promise<PlanGit | null> {
     const folder = (await this.store.get(ws)).folder;
     if (!folder) return null;
     try {
       const { artifact, run } = await this.store.readPlan(ws, board, planId);
-      if (run.branch) return (await onBranch(folder, run.branch.name)) ? { folder, branch: run.branch.name } : null;
+      if (run.branch) {
+        if (await onBranch(folder, run.branch.name)) return { folder, branch: run.branch.name };
+        // The user switched away (e.g. back to the base from the branch pill): resume on the plan's branch.
+        try {
+          await switchBranch(folder, run.branch.name);
+          return { folder, branch: run.branch.name };
+        } catch (err) {
+          console.warn(`[agent] plan ${planId} runs without a branch: could not switch back to ${run.branch.name}`, err);
+          return null;
+        }
+      }
       const r = await startBranch(folder, artifact.title, planId);
       if (!r.ok) {
         console.warn(`[agent] plan ${planId} runs without a branch: ${r.reason}`);
@@ -619,6 +638,7 @@ export class AgentRunner {
       );
       if (decision === 'deny') return null;
       if (decision === 'always') await this.store.setAutoApproveShell(ws, true).catch(() => undefined);
+      run.approved = new Set(list.map((c) => commandKey(c.command)));
     }
     return { folder, list };
   }

@@ -1,5 +1,6 @@
 // Data model shared by the main process (which owns the files) and the renderer.
 
+import type { RepoStatus } from './branchStatus';
 import type { DiagramLayout } from './diagram';
 
 export const SCHEMA_VERSION = 1;
@@ -449,6 +450,12 @@ export interface TandemApi {
     close(): void;
     isMaximized(): Promise<boolean>;
     onMaximized(cb: (maximized: boolean) => void): () => void;
+  };
+  repo: {
+    /** The project folder's branch, uncommitted count and the plan on that branch; null without a git folder. */
+    status(workspaceId: string): Promise<RepoStatus | null>;
+    /** Checks out the branch the current branch's plan was cut from. Rejects while that plan runs. */
+    switchToBase(workspaceId: string): Promise<void>;
   };
   github: {
     state(): Promise<GitHubState>;

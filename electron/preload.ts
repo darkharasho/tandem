@@ -23,6 +23,10 @@ const api: TandemApi = {
       return () => ipcRenderer.removeListener('window:maximized', listener);
     },
   },
+  repo: {
+    status: (ws) => call('repo:status', ws),
+    switchToBase: (ws) => call('repo:switchToBase', ws),
+  },
   github: {
     state: () => call('github:state'),
     signIn: () => call('github:signIn'),

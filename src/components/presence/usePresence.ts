@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { Frame } from '../../../shared/types';
-import { EMPTY_PRESENCE, cursorPoint, followFrame, reducePresence, resumeFollowing, userMoved, type Presence } from '../../lib/presence';
+import { EMPTY_PRESENCE, cursorSpot, followFrame, reducePresence, resumeFollowing, userMoved, type Presence } from '../../lib/presence';
 import type { CanvasControls } from '../BoardCanvas';
 
 const api = window.tandem;
@@ -39,9 +39,7 @@ export function usePresence(
 
   // The cursor stays where it last was when the AI has nowhere in particular to be.
   const last = useRef<{ x: number; y: number } | null>(null);
-  const target = cursorPoint(presence, find);
-  if (target) last.current = target;
-  else if (presence.active && !last.current) last.current = controls.current?.worldCenter() ?? null;
+  last.current = cursorSpot(presence, find, last.current);
 
   const [shown, setShown] = useState(false);
   useEffect(() => {

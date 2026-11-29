@@ -362,3 +362,21 @@ function gitBytes(cwd: string, args: string[]): Promise<{ out: Buffer; code: num
     });
   });
 }
+
+/** The checked-out branch (null when detached or unborn) and how many files differ from HEAD; null outside a repo. */
+export async function repoStatus(folder: string): Promise<{ branch: string | null; changed: number } | null> {
+  const repo = await openRepo(folder);
+  if (!repo) return null;
+  const branch = await currentBranch(repo);
+  const { out } = await git(repo.top, ['status', '--porcelain=v1', '-z', '-uall', '--no-renames']);
+  return { branch, changed: out.split('\0').filter(Boolean).length };
+}
+
+/** Checks out an existing local branch. Git refuses (GitError) if uncommitted changes would be overwritten. */
+export async function switchBranch(folder: string, name: string): Promise<void> {
+  const repo = await openRepo(folder);
+  if (!repo) throw new GitError('The project folder is not a git repository');
+  const exists = validBranchName(name) && (await git(repo.top, ['show-ref', '--verify', '--quiet', `refs/heads/${name}`], { ok: [1] })).code === 0;
+  if (!exists) throw new GitError(`There is no branch named ${name}`);
+  await run(repo.top, ['switch', '-q', name]);
+}
