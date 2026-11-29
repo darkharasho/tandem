@@ -40,6 +40,9 @@ describe('checksFor', () => {
     expect(checksFor(all, ['Tests', 'types']).map((c) => c.name)).toEqual(['typecheck', 'test']);
     expect(checksFor(all, ['e2e'])).toEqual([]);
   });
+  it('runs none for a step that asked for none', () => {
+    expect(checksFor(all, [])).toEqual([]);
+  });
 });
 
 describe('runCheck', () => {

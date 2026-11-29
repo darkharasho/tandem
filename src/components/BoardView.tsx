@@ -88,6 +88,8 @@ export const highlightOnBoard = (id: string | null) => window.dispatchEvent(new 
 
 interface Props {
   workspaceId: string;
+  /** The workspace has a project folder (so plans run the project's checks). */
+  hasFolder: boolean;
   board: Board;
   onBoardChange: (update: (b: Board) => Board) => void;
   onError: (err: unknown) => void;
@@ -95,7 +97,7 @@ interface Props {
   onSelectionChange?: (ids: string[]) => void;
 }
 
-export function BoardView({ workspaceId, board, onBoardChange, onError, onSelectionChange }: Props) {
+export function BoardView({ workspaceId, hasFolder, board, onBoardChange, onError, onSelectionChange }: Props) {
   const controls = useRef<CanvasControls | null>(null);
   const noteKey = `${workspaceId}/${board.id}`;
   const placing = useNotes((s) => s.placing);
@@ -548,6 +550,7 @@ export function BoardView({ workspaceId, board, onBoardChange, onError, onSelect
       )}
       <BoardLayer
         workspaceId={workspaceId}
+        hasFolder={hasFolder}
         board={board}
         selection={selection}
         setSelection={setSelection}
@@ -599,6 +602,7 @@ export function BoardView({ workspaceId, board, onBoardChange, onError, onSelect
 
 interface LayerProps {
   workspaceId: string;
+  hasFolder: boolean;
   board: Board;
   selection: string[];
   setSelection: React.Dispatch<React.SetStateAction<string[]>>;
@@ -640,7 +644,7 @@ function useOrderSaver(workspaceId: string, boardId: string, onError: (err: unkn
 
 /** Artifacts and items share one selection, drag loop and saved stacking order. */
 function BoardLayer(props: LayerProps) {
-  const { workspaceId, board, selection, setSelection, onBoardChange, onRemove, onError, controls, fits, editingId, setEditingId, hitTarget } = props;
+  const { workspaceId, hasFolder, board, selection, setSelection, onBoardChange, onRemove, onError, controls, fits, editingId, setEditingId, hitTarget } = props;
   const zoom = useCanvasZoom();
   const placing = useNotes((s) => s.placing);
   const [live, setLive] = useState<Record<string, Frame> | null>(null);
@@ -945,6 +949,7 @@ function BoardLayer(props: LayerProps) {
         <ArtifactCard
           key={a.id}
           workspaceId={workspaceId}
+          hasFolder={hasFolder}
           boardId={board.id}
           artifact={a}
           frame={live?.[a.id] ?? a}

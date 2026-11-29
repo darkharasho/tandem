@@ -202,6 +202,7 @@ export default function App() {
           <BoardView
             key={`${workspace.id}/${board.id}`}
             workspaceId={workspace.id}
+            hasFolder={!!workspace.folder}
             board={board}
             onBoardChange={updateBoard}
             onError={fail}

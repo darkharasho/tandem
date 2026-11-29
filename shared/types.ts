@@ -234,7 +234,7 @@ export interface PlanStep {
   detail?: string;
   /** Project paths the step expects to touch (relative to the folder), shown as chips. */
   files?: string[];
-  /** Names of the checks that gate the step ("typecheck", "test"); none means all detected checks. */
+  /** Names of the checks that gate the step ("typecheck", "test"); left out means all detected checks, [] means none. */
   checks?: string[];
 }
 

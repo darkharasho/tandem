@@ -30,6 +30,7 @@ export interface FitRequest {
 
 interface Props {
   workspaceId: string;
+  hasFolder: boolean;
   boardId: string;
   artifact: Artifact;
   frame: Frame;
@@ -395,6 +396,7 @@ export const ArtifactCard = memo(function ArtifactCard(p: Props) {
         ) : a.kind === 'plan' ? (
           <PlanArtifact
             workspaceId={p.workspaceId}
+            hasFolder={p.hasFolder}
             boardId={p.boardId}
             artifact={shown}
             source={source}

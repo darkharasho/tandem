@@ -56,9 +56,9 @@ export async function detectChecks(folder: string): Promise<Check[]> {
   return out;
 }
 
-/** The checks a step asked for (by name), or all of them when it didn't say. */
+/** The checks a step asked for (by name), all of them when it didn't say, none for an empty list. */
 export function checksFor(all: Check[], wanted?: string[]): Check[] {
-  if (!wanted?.length) return all;
+  if (!wanted) return all;
   const want = new Set(wanted.map((w) => w.toLowerCase()));
   // "tests", "unit", "types"… are close enough to the names we use.
   const alias: Record<string, string> = { tests: 'test', unit: 'test', types: 'typecheck', tsc: 'typecheck', eslint: 'lint' };

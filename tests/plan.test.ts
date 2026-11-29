@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanPath, cleanRun, firstSentence, mergeChanges, nextStep, parsePlan, progress, unplannedFiles, validBranchName } from '../shared/plan';
+import { cleanPath, cleanRun, firstSentence, mergeChanges, nextStep, parsePlan, progress, serializePlan, unplannedFiles, validBranchName } from '../shared/plan';
 import type { StepFile } from '../shared/types';
 
 describe('parsePlan', () => {
@@ -24,12 +24,21 @@ describe('parsePlan', () => {
       JSON.stringify({
         steps: [
           { title: 'Code', files: ['src/a.ts', './src/a.ts', '/etc/passwd', '../up.ts', 'b\\c.ts', 7, ''], checks: ['typecheck', 'test', 'test', 'rm -rf', ''] },
-          { title: 'Plain', files: 'src/a.ts', checks: [] },
+          { title: 'Plain', files: 'src/a.ts', checks: 'test' },
+          { title: 'Junk only', checks: ['rm -rf', 7] },
         ],
       }),
     );
     expect(r.plan!.steps[0]).toEqual({ id: 's1', title: 'Code', files: ['src/a.ts', 'b/c.ts'], checks: ['typecheck', 'test'] });
     expect(r.plan!.steps[1]).toEqual({ id: 's2', title: 'Plain' });
+    expect(r.plan!.steps[2]).toEqual({ id: 's3', title: 'Junk only' });
+  });
+
+  it('keeps an empty checks list: the step runs no checks', () => {
+    const r = parsePlan(JSON.stringify({ steps: [{ title: 'Docs', checks: [] }, { title: 'Code' }] }));
+    expect(r.plan!.steps[0]).toEqual({ id: 's1', title: 'Docs', checks: [] });
+    expect(r.plan!.steps[1]).toEqual({ id: 's2', title: 'Code' });
+    expect(parsePlan(serializePlan(r.plan!)).plan!.steps[0].checks).toEqual([]);
   });
 
   it('explains what is wrong', () => {

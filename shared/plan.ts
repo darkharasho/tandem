@@ -55,7 +55,8 @@ export function parsePlan(source: string, reserved: Iterable<string> = []): { pl
     const files = list(item.files, cleanPath, MAX_STEP_FILES);
     if (files.length) step.files = files;
     const checks = list(item.checks, (c) => (typeof c === 'string' && CHECK_NAME.test(c.trim()) ? c.trim() : undefined), MAX_STEP_CHECKS);
-    if (checks.length) step.checks = checks;
+    // An empty list is a choice (nothing to check); one of only junk names is not.
+    if (checks.length || (Array.isArray(item.checks) && item.checks.length === 0)) step.checks = checks;
     const id = typeof item.id === 'string' ? item.id.trim() : '';
     if (STEP_ID.test(id) && !used.has(id)) {
       step.id = id;

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Check, CircleDashed, GripVertical, Loader2, Pause, Play, Plus, RotateCcw, Square, Trash2, X, Ban, Undo2 } from 'lucide-react';
+import { Check, CircleDashed, GripVertical, Loader2, Pause, Play, Plus, RotateCcw, Square, Trash2, X, Ban, Undo2, ShieldCheck, ShieldOff } from 'lucide-react';
 import type { Artifact, PlanDoc, PlanStep, StepRun } from '../../../shared/types';
 import { parsePlan, progress, stepRun } from '../../../shared/plan';
 import { revealArtifact } from '../BoardView';
@@ -9,6 +9,8 @@ const api = window.tandem;
 
 interface Props {
   workspaceId: string;
+  /** Steps run the project's checks, so each can opt out. */
+  hasFolder: boolean;
   boardId: string;
   artifact: Artifact;
   source: string;
@@ -22,7 +24,7 @@ interface Props {
  * approves it, and Tandem runs it one step per turn. Content edits amend the
  * plan's source; progress lives on the artifact (artifact.plan).
  */
-export function PlanArtifact({ workspaceId, boardId, artifact: a, source, onContentSize, onUpdate, onError }: Props) {
+export function PlanArtifact({ workspaceId, hasFolder, boardId, artifact: a, source, onContentSize, onUpdate, onError }: Props) {
   const parsed = useMemo(() => parsePlan(source), [source]);
   // Local copy for instant edits; replaced whenever the saved source changes.
   const [doc, setDoc] = useState<PlanDoc | null>(parsed.plan ?? null);
@@ -110,6 +112,7 @@ export function PlanArtifact({ workspaceId, boardId, artifact: a, source, onCont
           editing={editing}
           setEditing={setEditing}
           onEdit={updateStep}
+          hasFolder={hasFolder}
           onMove={move}
           onSkip={(id, skip) => void setStep(id, skip ? 'skipped' : 'todo')}
           onUndo={(id) => void act(() => api.plans.undoStep(workspaceId, boardId, a.id, id))}
@@ -214,6 +217,7 @@ interface ListProps {
   editing: string | null;
   setEditing(id: string | null): void;
   onEdit(id: string, patch: Partial<PlanStep> | null): void;
+  hasFolder: boolean;
   onMove(from: number, to: number): void;
   onSkip(id: string, skip: boolean): void;
   onUndo(id: string): void;
@@ -254,6 +258,7 @@ function StepList(p: ListProps) {
                 if (next) p.onEdit(s.id, next);
               }}
               onDelete={() => p.onEdit(s.id, null)}
+              onChecks={p.hasFolder ? (on) => p.onEdit(s.id, { checks: on ? undefined : [] }) : undefined}
               onSkip={(skip) => p.onSkip(s.id, skip)}
               onUndo={() => p.onUndo(s.id)}
               undoDisabled={p.undoDisabled}
@@ -295,6 +300,8 @@ interface RowProps {
   onStartEdit(): void;
   onDone(step: PlanStep | null): void;
   onDelete(): void;
+  /** Turns the project's checks on or off for this step; absent without a project folder. */
+  onChecks?(on: boolean): void;
   onSkip(skip: boolean): void;
   onUndo(): void;
   undoDisabled: boolean;
@@ -312,6 +319,7 @@ function StepRow(p: RowProps) {
   }
   const skipped = st.status === 'skipped';
   const done = st.status === 'done';
+  const noChecks = !!p.onChecks && s.checks?.length === 0;
   return (
     <div
       className={`group flex gap-2 rounded-lg px-1.5 py-2 transition-colors ${p.dragging ? 'bg-s3 opacity-70' : st.status === 'running' ? 'bg-accent-dim' : 'hover:bg-s2'}`}
@@ -328,6 +336,11 @@ function StepRow(p: RowProps) {
       <div className="min-w-0 flex-1" onDoubleClick={() => !p.locked && p.onStartEdit()}>
         <div className={`text-[13px] leading-snug ${skipped ? 'text-fg-3 line-through' : done ? 'text-fg-2' : 'text-fg'}`}>{s.title}</div>
         {s.detail && <div className={`mt-0.5 text-[12px] leading-relaxed text-fg-3 ${skipped ? 'line-through' : ''}`}>{s.detail}</div>}
+        {noChecks && (
+          <div className="mt-1 flex items-center gap-1 text-[11px] text-fg-3" title="Tandem won't run the project's checks after this step">
+            <ShieldOff size={11} /> No checks
+          </div>
+        )}
         {st.summary && st.status !== 'running' && (
           <div className={`mt-1 text-[12px] leading-relaxed ${st.status === 'failed' ? 'text-danger' : 'text-ok'}`}>{st.summary}</div>
         )}
@@ -363,6 +376,11 @@ function StepRow(p: RowProps) {
           {(st.status === 'todo' || skipped) && (
             <RowButton label={skipped ? 'Include this step' : 'Skip this step'} onClick={() => p.onSkip(!skipped)}>
               {skipped ? <RotateCcw size={11} /> : <Ban size={11} />}
+            </RowButton>
+          )}
+          {p.onChecks && st.status !== 'done' && (
+            <RowButton label={noChecks ? 'Run the checks after this step' : "Don't run the checks after this step"} onClick={() => p.onChecks!(noChecks)}>
+              {noChecks ? <ShieldCheck size={11} /> : <ShieldOff size={11} />}
             </RowButton>
           )}
           <RowButton label="Delete step" onClick={p.onDelete} danger>
