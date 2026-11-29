@@ -1,6 +1,6 @@
 {
   "name": "tandem",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Canvas-first workspace where you and an AI build things together",
