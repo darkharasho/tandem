@@ -327,6 +327,8 @@ export interface PlanRun {
   pausing?: boolean;
   /** Set once the run has its own branch (project workspaces that are git repos). */
   branch?: PlanBranch;
+  /** The check commands the user let this plan run, so resuming it doesn't ask again. */
+  checksApproved?: string[];
   /** Keyed by step id; a step with no entry is todo. */
   steps: Record<string, StepRun>;
 }

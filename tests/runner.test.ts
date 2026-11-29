@@ -861,6 +861,46 @@ describe('plans in a git project', () => {
       expect(run.steps.s1.checks).toBeUndefined();
     });
 
+    it("remembers the approval when the plan is resumed, and asks again once the checks change", async () => {
+      const { w, b } = await withChecks();
+      const plan = await store.createArtifact(w.id, b, { kind: 'plan', title: 'P', source: JSON.stringify({ steps: ['One'] }), frame });
+      const r = runner(
+        fake([init('s1'), put('one.ts', '1\n'), text('Done.'), ok], [put('two.ts', '2\n'), text('Done.'), ok], [put('three.ts', '3\n'), text('Done.'), ok]),
+      );
+      let asked = 0;
+      const approval = () =>
+        new Promise<Extract<AgentEvent, { type: 'approval' }>>((resolve) => {
+          const check = () => {
+            const e = events.find((x): x is Extract<AgentEvent, { type: 'approval' }> => x.type === 'approval');
+            if (e) resolve(e);
+            else setTimeout(check, 2);
+          };
+          check();
+        });
+      const resume = async (id: string, title: string, answer: boolean) => {
+        const { plan: doc } = await store.readPlan(w.id, b, plan.id);
+        if (id !== 's1') await store.editPlan(w.id, b, plan.id, { ...doc, steps: [...doc.steps, { id, title }] });
+        events = [];
+        await r.runPlan(w.id, b, plan.id);
+        if (answer) r.approve(w.id, b, (await approval()).request.id, 'allow');
+        await idle();
+        asked += events.filter((x) => x.type === 'approval').length;
+        return (await store.readPlan(w.id, b, plan.id)).run;
+      };
+
+      await resume('s1', 'One', true);
+      const run = await resume('s2', 'Two', false);
+      expect(asked).toBe(1);
+      expect(run.steps.s2.checks).toMatchObject([{ name: 'test', status: 'pass' }]);
+
+      // A new script is a command the user hasn't seen.
+      const pkg = JSON.parse(await fs.readFile(path.join(repo, 'package.json'), 'utf8'));
+      pkg.scripts.lint = 'node -e 0';
+      await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify(pkg));
+      await resume('s3', 'Three', true);
+      expect(asked).toBe(2);
+    });
+
     it("lets the AI run an approved check itself without asking again, but asks for anything else", async () => {
       const { w, b } = await withChecks();
       const plan = await store.createArtifact(w.id, b, { kind: 'plan', title: 'P', source: JSON.stringify({ steps: ['Test it'] }), frame });

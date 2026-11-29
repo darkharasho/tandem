@@ -142,6 +142,11 @@ describe('plan runs', () => {
     expect(cleanRun({ branch: 'main', steps: {} })).toEqual({ state: 'draft', steps: {} });
   });
 
+  it('keeps the approved check commands, dropping anything that is not one', () => {
+    expect(cleanRun({ checksApproved: ['npm run test', 3, '', 'npm run lint'], steps: {} }).checksApproved).toEqual(['npm run test', 'npm run lint']);
+    expect(cleanRun({ checksApproved: 'npm run test', steps: {} })).toEqual({ state: 'draft', steps: {} });
+  });
+
   it('validates paths and branch names', () => {
     expect(cleanPath('src/a.ts')).toBe('src/a.ts');
     expect(cleanPath('C:/x')).toBeUndefined();

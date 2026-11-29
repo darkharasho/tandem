@@ -227,7 +227,16 @@ export function cleanRun(r: unknown): PlanRun {
     steps[id] = out;
   }
   const branch = cleanBranch(run.branch);
-  return { state, ...(run.pausing ? { pausing: true } : {}), ...(branch ? { branch } : {}), steps };
+  const approved = Array.isArray(run.checksApproved)
+    ? run.checksApproved.filter((c): c is string => typeof c === 'string' && c.length > 0 && c.length <= 500).slice(0, MAX_STEP_CHECKS)
+    : [];
+  return {
+    state,
+    ...(run.pausing ? { pausing: true } : {}),
+    ...(branch ? { branch } : {}),
+    ...(approved.length ? { checksApproved: approved } : {}),
+    steps,
+  };
 }
 
 /** A reply's first sentence, as a fallback step summary. */

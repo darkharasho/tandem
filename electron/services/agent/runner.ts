@@ -615,21 +615,25 @@ export class AgentRunner {
   /** Branch and checks for a run, both optional: a plain workspace gets neither. */
   private async planSetup(ws: string, board: string, planId: string, run: Run): Promise<PlanSetup> {
     const git = await this.planBranch(ws, board, planId);
-    return { git, checks: await this.planChecks(ws, board, run) };
+    return { git, checks: await this.planChecks(ws, board, planId, run) };
   }
 
   /**
    * The project's checks, if it has any and the user lets them run. They're
    * the project's own scripts, so they're approved like any command: once per
-   * run, or always when the workspace allows commands.
+   * plan (remembered on its run, until the checks change), or always when the
+   * workspace allows commands.
    */
-  private async planChecks(ws: string, board: string, run: Run): Promise<PlanSetup['checks']> {
+  private async planChecks(ws: string, board: string, planId: string, run: Run): Promise<PlanSetup['checks']> {
     const workspace = await this.store.get(ws);
     const folder = workspace.folder;
     if (!folder) return null;
     const list = await detectChecks(folder).catch(() => []);
     if (list.length === 0) return null;
-    if (!workspace.autoApproveShell) {
+    const keys = list.map((c) => commandKey(c.command));
+    const { run: pr } = await this.store.readPlan(ws, board, planId);
+    const before = new Set(pr.checksApproved ?? []);
+    if (!workspace.autoApproveShell && !keys.every((k) => before.has(k))) {
       const decision = await this.ask(
         ws,
         board,
@@ -638,8 +642,9 @@ export class AgentRunner {
       );
       if (decision === 'deny') return null;
       if (decision === 'always') await this.store.setAutoApproveShell(ws, true).catch(() => undefined);
-      run.approved = new Set(list.map((c) => commandKey(c.command)));
+      await this.setRun(ws, board, planId, (r) => ({ ...r, checksApproved: keys })).catch(() => undefined);
     }
+    run.approved = new Set(keys);
     return { folder, list };
   }
 
