@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, CircleDashed, FileCode2, GitBranch, Loader2, Undo2, X } from 'lucide-react';
 import type { Artifact, CheckResult, PlanStep, StepFile, StepFileDiff } from '../../../shared/types';
-import { parsePlan, stepRun } from '../../../shared/plan';
+import { parsePlan, stepRun, unplannedFiles } from '../../../shared/plan';
 import { DiffView } from './DiffView';
 
 const api = window.tandem;
@@ -83,9 +83,10 @@ export function StepChanges({ workspaceId, boardId, plan, source, height, onUpda
                 x === current ? 'border-accent bg-accent-dim text-accent' : 'border-subtle text-fg-3 hover:border-strong hover:text-fg-2'
               }`}
               onClick={() => setPicked(x.step.id)}
-              title={`Step ${x.n}: ${x.step.title}`}
+              title={`Step ${x.n}: ${x.step.title}${unplannedFiles(x.step.files, x.st.files ?? []).size ? ' (changed files it didn\'t plan to)' : ''}`}
             >
               {x.n}
+              {unplannedFiles(x.step.files, x.st.files ?? []).size > 0 && <span className="ml-0.5 h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-2)' }} />}
             </button>
           ))}
           <button className="ml-1 flex h-6 w-6 items-center justify-center rounded text-fg-3 hover:bg-s4 hover:text-fg" onClick={() => setClosed(true)} title="Hide" aria-label="Hide changes">
@@ -140,6 +141,7 @@ function StepBody(p: BodyProps) {
   // The first file starts open when the step changed only a few.
   const [open, setOpen] = useState<Set<string>>(() => new Set(p.files.length && p.files.length <= 3 ? [p.files[0].path] : []));
   const [busy, setBusy] = useState<string | null>(null);
+  const unplanned = useMemo(() => unplannedFiles(p.step.files, p.files), [p.step.files, p.files]);
   const added = p.files.reduce((n, f) => n + (f.reverted ? 0 : f.added), 0);
   const removed = p.files.reduce((n, f) => n + (f.reverted ? 0 : f.removed), 0);
   const toggle = (path: string) =>
@@ -179,6 +181,12 @@ function StepBody(p: BodyProps) {
         </span>
       </div>
 
+      {unplanned.size > 0 && (
+        <div className="shrink-0 border-b border-hairline px-3 py-1.5 text-[11.5px]" style={{ color: 'var(--accent-2)' }}>
+          {unplanned.size} file{unplanned.size === 1 ? '' : 's'} this step wasn't planned to change. Check {unplanned.size === 1 ? 'it' : 'them'} before you keep the step.
+        </div>
+      )}
+
       <div data-canvas-scroll className="min-h-0 flex-1 overflow-auto">
         {p.checks.length > 0 && <Checks checks={p.checks} fixAttempts={p.fixAttempts} />}
         {p.files.map((f) => (
@@ -186,6 +194,7 @@ function StepBody(p: BodyProps) {
             key={f.path}
             {...p}
             file={f}
+            unplanned={unplanned.has(f.path)}
             open={open.has(f.path)}
             onToggle={() => toggle(f.path)}
             reverting={busy === f.path}
@@ -211,7 +220,7 @@ function StepBody(p: BodyProps) {
   );
 }
 
-function FileRow(p: BodyProps & { file: StepFile; open: boolean; onToggle(): void; reverting: boolean; onRevert?: () => void }) {
+function FileRow(p: BodyProps & { file: StepFile; unplanned: boolean; open: boolean; onToggle(): void; reverting: boolean; onRevert?: () => void }) {
   const f = p.file;
   const k = KIND_MARK[f.kind];
   const [diff, setDiff] = useState<StepFileDiff | null>(null);
@@ -239,6 +248,11 @@ function FileRow(p: BodyProps & { file: StepFile; open: boolean; onToggle(): voi
           {f.from ? <span className="text-fg-3">{f.from} → </span> : null}
           {f.path}
         </span>
+        {p.unplanned && (
+          <span className="shrink-0 rounded border px-1 text-[10.5px]" style={{ color: 'var(--accent-2)', borderColor: 'color-mix(in srgb, var(--accent-2) 45%, transparent)' }} title={`Not in this step's planned files${p.step.files?.length ? `: ${p.step.files.join(', ')}` : ''}`}>
+            not planned
+          </span>
+        )}
         <span className="ml-auto flex shrink-0 items-center gap-2">
           <span className="font-mono text-[11px]">
             <span className="text-ok">+{f.added}</span> <span className="text-danger">−{f.removed}</span>

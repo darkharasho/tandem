@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { cleanPath, cleanRun, firstSentence, mergeChanges, nextStep, parsePlan, progress, validBranchName } from '../shared/plan';
+import { cleanPath, cleanRun, firstSentence, mergeChanges, nextStep, parsePlan, progress, unplannedFiles, validBranchName } from '../shared/plan';
+import type { StepFile } from '../shared/types';
 
 describe('parsePlan', () => {
   it('accepts strings and objects, keeping good ids and filling the rest', () => {
@@ -145,5 +146,23 @@ describe('plan runs', () => {
     expect(firstSentence('Added the form. It validates too.')).toBe('Added the form.');
     expect(firstSentence('no stop here')).toBe('no stop here');
     expect(firstSentence('x'.repeat(300)).length).toBe(160);
+  });
+});
+
+describe('unplannedFiles', () => {
+  const f = (path: string, extra: Partial<StepFile> = {}): StepFile => ({ path, kind: 'modified', added: 1, removed: 0, ...extra });
+  it('flags committed files the step never listed', () => {
+    expect([...unplannedFiles(['src/a.ts'], [f('src/a.ts'), f('package-lock.json')])]).toEqual(['package-lock.json']);
+  });
+  it('treats a listed folder as covering everything under it, but not look-alike names', () => {
+    expect([...unplannedFiles(['src/components'], [f('src/components/A.tsx'), f('src/components2/B.tsx')])]).toEqual(['src/components2/B.tsx']);
+  });
+  it('accepts a rename when either its old or new path was listed', () => {
+    expect(unplannedFiles(['old.ts'], [f('new.ts', { kind: 'renamed', from: 'old.ts' })]).size).toBe(0);
+  });
+  it('flags nothing when the step listed no files, or the file was reverted', () => {
+    expect(unplannedFiles(undefined, [f('x.ts')]).size).toBe(0);
+    expect(unplannedFiles([], [f('x.ts')]).size).toBe(0);
+    expect(unplannedFiles(['a.ts'], [f('x.ts', { reverted: true })]).size).toBe(0);
   });
 });

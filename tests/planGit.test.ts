@@ -2,9 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { GitError, branchSlug, commitStep, fileVersions, git, onBranch, repoStatus, revertStep, snapshot, startBranch, stepFiles, switchBranch } from '../electron/services/planGit';
 
 let dir: string;
+const execFileP = promisify(execFile);
 const sh = async (...args: string[]) => (await git(dir, args)).out.trim();
 const write = (p: string, text: string) => fs.mkdir(path.dirname(path.join(dir, p)), { recursive: true }).then(() => fs.writeFile(path.join(dir, p), text));
 const read = (p: string) => fs.readFile(path.join(dir, p), 'utf8');
@@ -57,6 +60,26 @@ describe('startBranch', () => {
     await fs.rm(plain, { recursive: true });
     await sh('checkout', '-q', '--detach');
     expect(await startBranch(dir, 'P', 'p')).toEqual({ ok: false, reason: expect.stringMatching(/detached/) });
+  });
+});
+
+describe('snapshot', () => {
+  it('sees a same-size edit made in the same second git last wrote its index', async () => {
+    // Git compares file times to the second and rechecks a file's content only when the
+    // file is no older than its index ("racily clean"). Make edit.txt exactly that, a second
+    // in the past, then change it without changing its size or its second.
+    await sh('config', 'core.trustctime', 'false');
+    const file = path.join(dir, 'edit.txt');
+    const at = (frac: string) => execFileP('touch', ['-m', '-d', `2020-01-01 00:00:00.${frac}`, file]);
+    await at('100000000');
+    await sh('update-index', '--refresh');
+    await execFileP('touch', ['-m', '-r', file, path.join(dir, '.git', 'index')]);
+    const before = (await snapshot(dir))!;
+    await fs.writeFile(file, 'ONE\nTWO\n');
+    await at('500000000');
+    const after = await snapshot(dir);
+    expect(after).not.toBe(before);
+    expect(await status()).toEqual([' M edit.txt']);
   });
 });
 

@@ -155,7 +155,14 @@ async function withTempIndex<T>(repo: Repo, fn: (env: Record<string, string>) =>
     if (seedFromReal) {
       // Starting from the real index keeps git's stat cache, so unchanged files aren't rehashed.
       const real = path.resolve(repo.top, await run(repo.top, ['rev-parse', '--git-path', 'index']));
-      await fs.copyFile(real, file).catch(() => undefined);
+      // Git trusts a cached stat only for files older than the index, and compares times to
+      // the second: the copy keeps the real index's time, or a same-size edit made in the
+      // second before the copy would be missed.
+      const seeded = await fs.copyFile(real, file).then(() => true, () => false);
+      if (seeded) {
+        const { atime, mtime } = await fs.stat(real);
+        await fs.utimes(file, atime, mtime);
+      }
     }
     return await fn({ GIT_INDEX_FILE: file });
   } finally {

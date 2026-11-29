@@ -236,3 +236,20 @@ export function firstSentence(reply: string, max = 160): string {
   const s = m ? m[0] : t;
   return s.length > max ? s.slice(0, max - 1) + '…' : s;
 }
+
+/**
+ * Paths a step's commit changed that its plan entry didn't list: a listed
+ * path covers itself and, as a folder, everything under it; a rename counts
+ * if either side was listed. Nothing is flagged when the step listed no
+ * files, and reverted files are left out.
+ */
+export function unplannedFiles(planned: string[] | undefined, files: StepFile[]): Set<string> {
+  const out = new Set<string>();
+  if (!planned?.length) return out;
+  const covered = (p: string) => planned.some((q) => p === q || p.startsWith(q + '/'));
+  for (const f of files) {
+    if (f.reverted || covered(f.path) || (f.from && covered(f.from))) continue;
+    out.add(f.path);
+  }
+  return out;
+}
