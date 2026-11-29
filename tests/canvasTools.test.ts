@@ -307,3 +307,113 @@ describe('item tools', () => {
     ]);
   });
 });
+
+describe('frame reservations', () => {
+  let drafts: (string | undefined)[];
+  let t: CanvasTools;
+  beforeEach(() => {
+    drafts = [];
+    t = new CanvasTools(store, ws, board, {
+      activity: () => {},
+      artifact: (_op, _a, draftId) => drafts.push(draftId),
+      removed: () => {},
+      note: () => {},
+      items: () => {},
+    });
+  });
+  const html = { w: 560, h: 420 };
+  const created = async (text: string) => (await store.getBoard(ws, board)).artifacts.find((a) => a.id === idOf(text))!;
+
+  it('create lands on the reserved frame', async () => {
+    await tools.create({ kind: 'html', title: 'First', source: '<p>1</p>' });
+    const f = await t.reserve('d1', 'markdown');
+    const a = await created(await t.create({ kind: 'markdown', title: 'A', source: '# a' }));
+    expect({ x: a.x, y: a.y }).toEqual({ x: f.x, y: f.y });
+    expect(drafts).toEqual(['d1']);
+  });
+
+  it("two reservations don't overlap and are used in order", async () => {
+    const d1 = await t.reserve('d1', 'html');
+    const d2 = await t.reserve('d2', 'html');
+    expect(d2.x).toBeGreaterThanOrEqual(d1.x + d1.w);
+    const a1 = await created(await t.create({ kind: 'html', title: 'A', source: '<p>a</p>' }));
+    const a2 = await created(await t.create({ kind: 'html', title: 'B', source: '<p>b</p>' }));
+    expect([a1.x, a2.x]).toEqual([d1.x, d2.x]);
+    expect(drafts).toEqual(['d1', 'd2']);
+  });
+
+  it('reserve is idempotent per draft', async () => {
+    const a = await t.reserve('d1', 'html');
+    const after = await t.peekFrame(html);
+    expect(await t.reserve('d1', 'html')).toEqual(a);
+    expect(await t.peekFrame(html)).toEqual(after);
+  });
+
+  it('a released reservation frees its spot', async () => {
+    const before = await t.peekFrame(html);
+    await t.reserve('d1', 'html');
+    expect(await t.peekFrame(html)).not.toEqual(before);
+    t.release('d1');
+    expect(await t.peekFrame(html)).toEqual(before);
+  });
+
+  it('a failed create keeps the reservation for release', async () => {
+    const before = await t.peekFrame(html);
+    await t.reserve('d1', 'diagram');
+    await expect(t.create({ kind: 'diagram', title: 'D', source: 'not json' })).rejects.toBeInstanceOf(ToolError);
+    expect(await t.peekFrame(html)).not.toEqual(before);
+    t.release('d1');
+    expect(await t.peekFrame(html)).toEqual(before);
+  });
+
+  it('holds a spot until its card is stored, while the next draft is placed', async () => {
+    const d1 = await t.reserve('d1', 'markdown');
+    // The SDK runs a tool as soon as its input is complete, while the next call is still streaming.
+    const creating = t.create({ kind: 'markdown', title: 'A', source: '# a' });
+    const d2 = await t.reserve('d2', 'markdown');
+    await creating;
+    expect(d2.x).toBeGreaterThanOrEqual(d1.x + d1.w);
+    const b = await created(await t.create({ kind: 'markdown', title: 'B', source: '# b' }));
+    expect(b.x).toBe(d2.x);
+  });
+
+  it('a card lands on the draft with its title, whatever order they run in', async () => {
+    const d1 = await t.reserve('d1', 'markdown');
+    t.nameReservation('d1', 'A');
+    const d2 = await t.reserve('d2', 'markdown');
+    t.nameReservation('d2', 'B');
+    const b = await created(await t.create({ kind: 'markdown', title: 'B', source: '# b' }));
+    expect(b.x).toBe(d2.x);
+    const a = await created(await t.create({ kind: 'markdown', title: 'A', source: '# a' }));
+    expect(a.x).toBe(d1.x);
+    expect(drafts).toEqual(['d2', 'd1']);
+  });
+
+  it("a failed card's spot isn't given to the next one", async () => {
+    await t.reserve('d1', 'diagram');
+    t.nameReservation('d1', 'Bad');
+    const d2 = await t.reserve('d2', 'markdown');
+    t.nameReservation('d2', 'Good');
+    await expect(t.create({ kind: 'diagram', title: 'Bad', source: 'not json' })).rejects.toBeInstanceOf(ToolError);
+    const good = await created(await t.create({ kind: 'markdown', title: 'Good', source: '# g' }));
+    expect(good.x).toBe(d2.x);
+  });
+
+  it('an unnamed reservation is used when no title matches', async () => {
+    const d1 = await t.reserve('d1', 'markdown');
+    const a = await created(await t.create({ kind: 'markdown', title: 'Whatever', source: '# w' }));
+    expect(a.x).toBe(d1.x);
+  });
+
+  it('a card with no reservation of its own avoids the open ones', async () => {
+    const d1 = await t.reserve('d1', 'markdown');
+    t.nameReservation('d1', 'A');
+    const other = await created(await t.create({ kind: 'markdown', title: 'Z', source: '# z' }));
+    expect(other.x).toBeGreaterThanOrEqual(d1.x + d1.w);
+  });
+
+  it('uses the given width and height', async () => {
+    const f = await t.reserve('d1', 'html', { width: 300, height: 200 });
+    expect({ w: f.w, h: f.h }).toEqual({ w: 300, h: 200 });
+  });
+});

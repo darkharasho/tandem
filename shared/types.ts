@@ -354,6 +354,8 @@ export interface ConversationMessage {
   stopped?: boolean;
   /** Notes sent along with a user message. */
   noteIds?: string[];
+  /** Board things (artifact or item ids) the user had selected when they sent it. */
+  refs?: string[];
   /** Set on the message that starts a plan step (written by Tandem, not typed). */
   planStep?: { planId: string; stepId: string; n: number; total: number };
 }
@@ -365,12 +367,41 @@ export interface Conversation {
   messages: ConversationMessage[];
 }
 
+/** Which tool a live draft card comes from. */
+export type DraftTool = 'create' | 'update' | 'edit';
+
+/** What the AI is working on right now, for its cursor on the board. */
+export interface ProgressTarget {
+  /** An artifact, item or note id. */
+  id?: string;
+  /** A draft card being written. */
+  draftId?: string;
+  /** A free spot on the board, in world coordinates. */
+  point?: { x: number; y: number };
+}
+
 /** Streamed from the main process while a turn runs. */
 export type AgentEvent = { workspaceId: string; boardId: string } & (
   | { type: 'start'; user: ConversationMessage; assistantId: string }
   | { type: 'text'; delta: string }
+  /** The model's summarized reasoning, streamed live (not saved with the reply). */
+  | { type: 'thinking'; delta: string }
+  /** What the model is doing right now ("Building “Timer” · 3.1k chars"); null when it's between steps. */
+  | { type: 'progress'; label: string | null; /** The streaming tool call, without the mcp__canvas__ prefix. */ tool?: string; target?: ProgressTarget }
+  /** A card the AI is writing, shown live on the board (never saved). `source` is the whole partial source so far. */
+  | {
+      type: 'draft';
+      id: string;
+      phase: 'start' | 'delta' | 'end' | 'cancel';
+      tool: DraftTool;
+      artifactId?: string;
+      kind?: ArtifactKind;
+      title?: string;
+      frame?: Frame;
+      source?: string;
+    }
   | { type: 'activity'; item: ActivityItem }
-  | { type: 'artifact'; op: 'created' | 'updated'; artifact: Artifact }
+  | { type: 'artifact'; op: 'created' | 'updated'; artifact: Artifact; /** The draft this card was written in. */ draftId?: string }
   | { type: 'removed'; ids: string[] }
   | { type: 'note'; note: Note }
   | { type: 'items'; items: BoardItem[]; removed?: string[] }
@@ -457,7 +488,7 @@ export interface TandemApi {
   agent: {
     conversation(workspaceId: string, boardId: string): Promise<Conversation>;
     /** Starts a turn; progress arrives through onEvent. Rejects if a turn is already running on this board. */
-    send(workspaceId: string, boardId: string, text: string, noteIds?: string[]): Promise<void>;
+    send(workspaceId: string, boardId: string, text: string, noteIds?: string[], refs?: string[]): Promise<void>;
     stop(workspaceId: string, boardId: string): Promise<void>;
     running(workspaceId: string, boardId: string): Promise<boolean>;
     /** Forgets the history and starts a fresh session. */

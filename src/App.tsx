@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import type { Board, Workspace, WorkspaceSummary } from '../shared/types';
 import { TitleBar } from './components/TitleBar';
@@ -23,6 +23,19 @@ function writeLast(wsId: string, boardId: string) {
   localStorage.setItem(LAST_KEY, JSON.stringify({ workspaceId: wsId, boards: { ...last.boards, [wsId]: boardId } }));
 }
 
+const clip30 = (t: string) => {
+  const one = t.replace(/\s+/g, ' ').trim();
+  return one.length > 30 ? `${one.slice(0, 30)}…` : one;
+};
+
+/** A short label for every artifact and item on the board, by id. */
+function refLabels(b: Board): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const a of b.artifacts) out[a.id] = a.title;
+  for (const i of b.items) out[i.id] = i.type === 'arrow' ? 'Arrow' : clip30(i.text) || (i.type === 'sticky' ? 'Sticky' : 'Shape');
+  return out;
+}
+
 export default function App() {
   const [root, setRoot] = useState('');
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
@@ -30,6 +43,9 @@ export default function App() {
   const [board, setBoard] = useState<Board | null>(null);
   const [railOpen, setRailOpen] = useState(() => localStorage.getItem(RAIL_KEY) !== 'false');
   const [error, setError] = useState<string | null>(null);
+  // What's selected on the board; the rail sends it with the next message.
+  const [selection, setSelection] = useState<string[]>([]);
+  const boardRefs = useMemo(() => (board ? refLabels(board) : {}), [board]);
 
   const fail = useCallback((err: unknown) => {
     console.error(err);
@@ -182,6 +198,7 @@ export default function App() {
             board={board}
             onBoardChange={updateBoard}
             onError={fail}
+            onSelectionChange={setSelection}
           />
           {error && (
             <div className="absolute left-1/2 top-4 z-40 flex max-w-lg -translate-x-1/2 items-start gap-2 rounded-lg border border-danger/40 bg-s3 px-3 py-2 text-[12.5px] text-fg shadow-xl shadow-black/40">
@@ -198,6 +215,8 @@ export default function App() {
             workspaceId={workspace.id}
             boardId={board.id}
             boardName={board.name}
+            selection={selection}
+            boardRefs={boardRefs}
             onCollapse={() => setRailOpen(false)}
           />
         )}

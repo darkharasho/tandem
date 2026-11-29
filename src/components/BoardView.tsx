@@ -12,6 +12,11 @@ import type { ArrowEndName } from './items/ArrowLayer';
 import { Toolbar } from './Toolbar';
 import { isPanning, spacePans, toolForKey, tools, useTool } from '../lib/toolStore';
 import { notes, useNotes } from '../lib/notesStore';
+import { AI_COLOR } from '../lib/presence';
+import { usePresence } from './presence/usePresence';
+import { DraftCard } from './presence/DraftCard';
+import { AiCursor } from './presence/AiCursor';
+import { EdgeMarker } from './presence/EdgeMarker';
 
 const api = window.tandem;
 const DRAG_SLOP = 3;
@@ -71,15 +76,26 @@ export const revealNote = (noteId: string) => {
   revealArtifact(n.artifactId);
   notes.open(noteId);
 };
+/** Brings an artifact, item or note into view by id (unknown ids do nothing). */
+export const revealAny = (id: string) => {
+  if (notes.get().notes.some((n) => n.id === id)) return revealNote(id);
+  revealArtifact(id);
+  revealItem(id);
+};
+export const HIGHLIGHT_EVENT = 'tandem:highlight';
+/** Outlines a card or item on the board (e.g. while a link to it is hovered); null clears it. */
+export const highlightOnBoard = (id: string | null) => window.dispatchEvent(new CustomEvent(HIGHLIGHT_EVENT, { detail: { id } }));
 
 interface Props {
   workspaceId: string;
   board: Board;
   onBoardChange: (update: (b: Board) => Board) => void;
   onError: (err: unknown) => void;
+  /** The board selection changed (the rail sends it along with the next message). */
+  onSelectionChange?: (ids: string[]) => void;
 }
 
-export function BoardView({ workspaceId, board, onBoardChange, onError }: Props) {
+export function BoardView({ workspaceId, board, onBoardChange, onError, onSelectionChange }: Props) {
   const controls = useRef<CanvasControls | null>(null);
   const noteKey = `${workspaceId}/${board.id}`;
   const placing = useNotes((s) => s.placing);
@@ -101,6 +117,17 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
   useEffect(() => {
     if (editingId && !selection.includes(editingId)) setEditingId(null);
   }, [editingId, selection]);
+  const selectionOut = useRef(onSelectionChange);
+  selectionOut.current = onSelectionChange;
+  useEffect(() => selectionOut.current?.(selection), [selection]);
+  // A thing outlined on the board while its link in the conversation is hovered.
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+  useEffect(() => {
+    const on = (ev: Event) => setHighlightId((ev as CustomEvent<{ id: string | null }>).detail?.id ?? null);
+    window.addEventListener(HIGHLIGHT_EVENT, on);
+    return () => window.removeEventListener(HIGHLIGHT_EVENT, on);
+  }, []);
+  const highlightFrame = highlightId ? boxOf(highlightId, board.artifacts, board.items) : undefined;
   // Cards fit themselves once their content has a size: new ones exactly,
   // ones the agent just revised by growing taller if they need to.
   const [fits, setFits] = useState<Record<string, FitRequest>>({});
@@ -112,6 +139,23 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
   // The agent edits the board from the main process; mirror its changes here.
   const boardRef = useRef(board);
   boardRef.current = board;
+
+  // The AI working on the board: draft cards, its cursor, and following it.
+  const [draftHeights, setDraftHeights] = useState<Record<string, number>>({});
+  const onDraftHeight = useCallback((id: string, h: number) => setDraftHeights((d) => (d[id] === h ? d : { ...d, [id]: h })), []);
+  const draftsRef = useRef<Record<string, Frame | undefined>>({});
+  const findFrame = useCallback(
+    (id: string): Frame | undefined => {
+      const d = draftsRef.current[id];
+      if (d) return draftHeights[id] ? { ...d, h: draftHeights[id] } : d;
+      return boxOf(id, boardRef.current.artifacts, boardRef.current.items);
+    },
+    [draftHeights],
+  );
+  const ai = usePresence(workspaceId, board.id, controls, findFrame);
+  draftsRef.current = Object.fromEntries(Object.values(ai.presence.drafts).map((d) => [d.id, d.tool === 'create' ? d.frame : undefined]));
+  const following = useRef(false);
+  following.current = ai.presence.active && ai.presence.following;
   // Async replies (e.g. a created item) must not land after a switch to another board.
   const mounted = useRef(true);
   useEffect(() => {
@@ -129,8 +173,8 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
         if (e.type === 'artifact' && e.op === 'created') {
           onBoardChange((b) => (b.artifacts.some((a) => a.id === e.artifact.id) ? b : { ...b, artifacts: [...b.artifacts, e.artifact] }));
           requestFit(e.artifact.id, 'exact');
-          // Let the card mount before panning to it.
-          requestAnimationFrame(() => controls.current?.reveal(e.artifact));
+          // Let the card mount before panning to it, unless the user has taken the view.
+          if (following.current) requestAnimationFrame(() => controls.current?.reveal(e.artifact));
         } else if (e.type === 'artifact') {
           onBoardChange((b) => ({ ...b, artifacts: b.artifacts.map((a) => (a.id === e.artifact.id ? e.artifact : a)) }));
           requestFit(e.artifact.id, 'grow');
@@ -450,6 +494,7 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
       panAnywhere={panning}
       cursorClass={tool === 'sticky' || tool === 'shape' || tool === 'arrow' ? 'cursor-crosshair' : 'cursor-default'}
       controlRef={controls}
+      onUserMove={ai.userMoved}
       onCapturePointerDown={tool === 'arrow' ? startArrow : undefined}
       onBackgroundPointerDown={(e) => {
         setSelection([]);
@@ -475,6 +520,17 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
             onInsert={(s) => void insert(s)}
             disabledNote={board.artifacts.length === 0}
           />
+          {ai.point && ai.live && !ai.presence.following && (
+            <EdgeMarker
+              controls={controls}
+              point={ai.point}
+              label={ai.presence.label}
+              onJump={() => {
+                if (ai.point) controls.current?.centerOn(ai.point);
+                ai.resume();
+              }}
+            />
+          )}
           {placing && (
             <div className="pointer-events-none absolute left-1/2 top-4 z-30 -translate-x-1/2 rounded-full border border-accent/40 bg-s2/95 px-3.5 py-1.5 text-[12px] text-fg-2 shadow-lg backdrop-blur">
               Click any part of a card to pin a note there, or its title bar for the whole card.{' '}
@@ -505,6 +561,38 @@ export function BoardView({ workspaceId, board, onBoardChange, onError }: Props)
         hitTarget={hitTarget}
         arrowDraft={arrowDraft}
       />
+      {Object.values(ai.presence.drafts).map((d) => {
+        if (d.tool === 'create') return d.frame ? <DraftCard key={d.id} draft={d} frame={d.frame} onHeight={onDraftHeight} /> : null;
+        const on = d.artifactId ? board.artifacts.find((a) => a.id === d.artifactId) : undefined;
+        if (!on) return null;
+        if (d.tool === 'update') return <DraftCard key={d.id} draft={{ ...d, kind: d.kind ?? on.kind, title: d.title ?? on.title }} frame={on} over />;
+        return (
+          <div
+            key={d.id}
+            className="pointer-events-none absolute rounded-[12px] border-2"
+            style={{ left: on.x - 3, top: on.y - 3, width: on.w + 6, height: on.h + 6, borderColor: AI_COLOR, zIndex: 150000 }}
+          >
+            <span className="absolute -top-3 right-3 rounded-full px-2 py-0.5 text-[10.5px] font-medium text-[#14171c]" style={{ background: AI_COLOR }}>
+              Editing…
+            </span>
+          </div>
+        );
+      })}
+      {highlightFrame && (
+        <div
+          className="pointer-events-none absolute rounded-[14px] border-2"
+          style={{
+            left: highlightFrame.x - 8,
+            top: highlightFrame.y - 8,
+            width: highlightFrame.w + 16,
+            height: highlightFrame.h + 16,
+            borderColor: AI_COLOR,
+            boxShadow: `0 0 0 6px ${AI_COLOR}22`,
+            zIndex: 160000,
+          }}
+        />
+      )}
+      {ai.point && <AiCursor point={ai.point} label={ai.presence.label} bubble={ai.presence.bubble} fading={!ai.live} />}
     </BoardCanvas>
   );
 }

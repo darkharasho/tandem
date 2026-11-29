@@ -48,3 +48,9 @@ export function revealViewport(vp: Viewport, f: { x: number; y: number; w: numbe
 export function centredOrigin(w: number, h: number, zoom = 1): Viewport {
   return { x: w / 2, y: h / 2, zoom };
 }
+
+/** The world rect visible in a `size` canvas. */
+export function visibleWorld(vp: Viewport, size: { w: number; h: number }): { x: number; y: number; w: number; h: number } {
+  const tl = screenToWorld(vp, 0, 0);
+  return { x: tl.x, y: tl.y, w: size.w / vp.zoom, h: size.h / vp.zoom };
+}

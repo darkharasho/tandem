@@ -65,7 +65,7 @@ const api: TandemApi = {
   },
   agent: {
     conversation: (ws, board) => call('agent:conversation', ws, board),
-    send: (ws, board, text, noteIds) => call('agent:send', ws, board, text, noteIds),
+    send: (ws, board, text, noteIds, refs) => call('agent:send', ws, board, text, noteIds, refs),
     stop: (ws, board) => call('agent:stop', ws, board),
     running: (ws, board) => call('agent:running', ws, board),
     reset: (ws, board) => call('agent:reset', ws, board),

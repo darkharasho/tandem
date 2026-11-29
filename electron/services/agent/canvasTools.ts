@@ -13,7 +13,8 @@ export class ToolError extends Error {}
 
 export interface CanvasEvents {
   activity(item: ActivityItem): void;
-  artifact(op: 'created' | 'updated', artifact: Artifact): void;
+  /** `draftId`: the live draft this card was written in, when it had one. */
+  artifact(op: 'created' | 'updated', artifact: Artifact, draftId?: string): void;
   removed(ids: string[]): void;
   note(note: Note): void;
   /** Items added or changed, and ids of items removed. */
@@ -117,6 +118,12 @@ export class CanvasTools {
   private revised = new Set<string>();
   /** Items this turn's tools changed, each with its state before the first change (null = created). */
   private touched = new Map<string, BoardItem | null>();
+  /**
+   * Frames held for draft cards, oldest first; create() takes them in order.
+   * A taken one stays until its card is stored, so a draft placed meanwhile
+   * (the SDK runs a tool while the next call is still streaming) can't land on it.
+   */
+  private reserved: { draftId: string; frame: Frame; title?: string; taken?: boolean }[] = [];
 
   constructor(
     private store: WorkspaceStore,
@@ -160,6 +167,34 @@ export class CanvasTools {
     return a;
   }
 
+  /** Where a new card of this size would go now, after every card and every open reservation. */
+  async peekFrame(size: { w: number; h: number }): Promise<Frame> {
+    // Read the reservations before awaiting the board: a card stored meanwhile drops its own.
+    const held = this.reserved.map((r) => r.frame);
+    return placeNext([...(await this.artifacts()), ...held], size);
+  }
+
+  /** The title a draft's card will have, once it has streamed: create() matches cards to drafts by it. */
+  nameReservation(draftId: string, title: string): void {
+    const r = this.reserved.find((x) => x.draftId === draftId);
+    if (r) r.title = title;
+  }
+
+  /** Holds the frame for draft `draftId`, so its finished card lands where the draft was shown. */
+  async reserve(draftId: string, kind: ArtifactKind, size: { width?: number; height?: number } = {}): Promise<Frame> {
+    const held = this.reserved.find((r) => r.draftId === draftId && !r.taken);
+    if (held) return held.frame;
+    const base = DEFAULT_SIZE[kind] ?? DEFAULT_SIZE.html;
+    const frame = await this.peekFrame({ w: size.width ?? base.w, h: size.height ?? base.h });
+    this.reserved.push({ draftId, frame });
+    return frame;
+  }
+
+  /** Drops a reservation that won't be used (its tool failed, or the turn ended). */
+  release(draftId: string): void {
+    this.reserved = this.reserved.filter((r) => r.draftId !== draftId);
+  }
+
   async list(): Promise<string> {
     const all = await this.artifacts();
     if (all.length === 0) return 'The board is empty.';
@@ -180,15 +215,27 @@ export class CanvasTools {
     const size = { ...DEFAULT_SIZE[input.kind] };
     if (input.width) size.w = input.width;
     if (input.height) size.h = input.height;
-    const frame = placeNext(await this.artifacts(), size);
-    const a = await this.store.createArtifact(this.workspaceId, this.boardId, {
-      kind: input.kind,
-      title: input.title,
-      source: input.source,
-      frame,
-    }, this.origin);
+    // Validation passed: take this card's draft spot (matched by title, else the oldest
+    // still unnamed), keeping its position but this card's size. A failed call takes nothing;
+    // the runner releases its draft.
+    const open = this.reserved.filter((r) => !r.taken);
+    const held = open.find((r) => r.title === input.title) ?? open.find((r) => r.title === undefined);
+    if (held) held.taken = true;
+    const frame = held ? { ...held.frame, w: size.w, h: size.h } : await this.peekFrame(size);
+    let a: Artifact;
+    try {
+      a = await this.store.createArtifact(this.workspaceId, this.boardId, {
+        kind: input.kind,
+        title: input.title,
+        source: input.source,
+        frame,
+      }, this.origin);
+    } finally {
+      // Stored (or failed): the card itself now holds the spot, or the runner releases the draft.
+      if (held) this.reserved = this.reserved.filter((r) => r !== held);
+    }
     this.revised.add(a.id);
-    this.events.artifact('created', a);
+    this.events.artifact('created', a, held?.draftId);
     this.events.activity({ kind: 'created', artifactId: a.id, title: a.title });
     return withWarnings(`Created ${describe(a)}. It is now live on the board.`, warnings);
   }

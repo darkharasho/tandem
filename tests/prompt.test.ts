@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { itemsBlock, planStepPrompt } from '../electron/services/agent/prompt';
+import { SYSTEM_PROMPT, itemsBlock, planStepPrompt, selectedBlock } from '../electron/services/agent/prompt';
 import type { ArrowItem, BoardItem, ShapeItem, StickyItem } from '../shared/types';
 
 const art = { id: 'art_1', title: 'Tip calculator', x: 0, y: 0, w: 400, h: 300 };
@@ -85,5 +85,25 @@ describe('planStepPrompt', () => {
     expect(p1).toContain('Checks that must pass afterwards: typecheck');
     const p2 = planStepPrompt(plan, doc, run, plain, 2);
     expect(p2).not.toMatch(/Files it expects|Checks that must/);
+  });
+});
+
+describe('selectedBlock', () => {
+  const arts = [{ id: 'a1', kind: 'html', title: 'Timer' }];
+  it('lists selected things and skips unknown ids', () => {
+    const items = [sticky('item-2', { text: 'make it blue' }), shape('item-3'), arrow('item-4')];
+    expect(selectedBlock(['a1', 'item-2', 'gone'], arts, items)).toBe(
+      '[Selected (the user\'s message is about these): artifact a1 "Timer"; sticky item-2 "make it blue"]\n\n',
+    );
+    expect(selectedBlock(['item-3', 'item-4'], arts, items)).toBe('[Selected (the user\'s message is about these): shape item-3 "Login"; arrow item-4]\n\n');
+    expect(selectedBlock([], arts, items)).toBe('');
+    expect(selectedBlock(['gone'], arts, items)).toBe('');
+  });
+  it('clips long sticky text', () => {
+    const text = 'x'.repeat(60);
+    expect(selectedBlock(['s'], [], [sticky('s', { text })])).toContain(`"${'x'.repeat(40)}…"`);
+  });
+  it('asks for tandem links', () => {
+    expect(SYSTEM_PROMPT).toContain('(tandem:');
   });
 });

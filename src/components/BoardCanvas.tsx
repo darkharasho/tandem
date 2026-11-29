@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Sparkles } from 'lucide-react';
 import type { Frame, Viewport } from '../../shared/types';
-import { DEFAULT_VIEWPORT, panBy, revealViewport, screenToWorld, wheelZoomFactor, zoomAt } from '../lib/viewport';
+import { DEFAULT_VIEWPORT, panBy, revealViewport, screenToWorld, visibleWorld, wheelZoomFactor, zoomAt } from '../lib/viewport';
 
 /** Imperative hooks the board uses to drive the canvas. */
 export interface CanvasControls {
@@ -15,6 +15,12 @@ export interface CanvasControls {
   clientToWorld(clientX: number, clientY: number): { x: number; y: number };
   /** Smoothly brings a world rect into view (no-op if it's already visible). */
   reveal(frame: Frame): void;
+  /** Smoothly pans so a world point is at the centre, keeping the zoom. */
+  centerOn(pt: { x: number; y: number }): void;
+  /** The world rect currently on screen. */
+  visibleWorld(): Frame;
+  /** The canvas's size on screen, in px. */
+  size(): { w: number; h: number };
   /** Current zoom (1 = 100%). */
   zoom(): number;
   /** Zooms about the canvas centre. */
@@ -48,6 +54,12 @@ interface Props {
    * skip panning (the middle button still pans).
    */
   onCapturePointerDown?: (e: React.PointerEvent) => void;
+  /**
+   * The user moved the view or started working on the board: any wheel or
+   * press on the canvas, zoom keys, and the zoom/pan controls. Not called for
+   * reveal() or centerOn().
+   */
+  onUserMove?: () => void;
   children?: ReactNode;
 }
 
@@ -64,7 +76,7 @@ const DOT_GAP = 24;
  *   drag empty canvas      → pan
  *   ⌘/ctrl 0, =, -         → reset / zoom in / zoom out
  */
-export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, controlRef, onBackgroundPointerDown, overlay, panAnywhere = false, cursorClass = 'cursor-default', onCapturePointerDown, children }: Props) {
+export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, controlRef, onBackgroundPointerDown, overlay, panAnywhere = false, cursorClass = 'cursor-default', onCapturePointerDown, onUserMove, children }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const captureRef = useRef<HTMLDivElement>(null);
   const [vp, setVp] = useState<Viewport>(initialViewport);
@@ -72,6 +84,9 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
   const onChange = useRef(onViewportChange);
   onChange.current = onViewportChange;
+  const moved = useRef(onUserMove);
+  moved.current = onUserMove;
+  const userMove = useCallback(() => moved.current?.(), []);
   const pending = useRef<Viewport | null>(null);
 
   // Persist after the user stops moving, not on every frame.
@@ -109,10 +124,12 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
     if (!controlRef) return;
     controlRef.current = {
       zoomAtClient(factor, clientX, clientY) {
+        userMove();
         const r = ref.current?.getBoundingClientRect();
         if (r) zoomBy(factor, clientX - r.left, clientY - r.top);
       },
       pan(dx, dy) {
+        userMove();
         setVp((v) => panBy(v, dx, dy));
       },
       worldCenter() {
@@ -124,36 +141,65 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
         return screenToWorld(vpRef.current, clientX - (r?.left ?? 0), clientY - (r?.top ?? 0));
       },
       zoom: () => vpRef.current.zoom,
-      zoomBy: (factor) => zoomBy(factor),
-      resetZoom: () => zoomBy(1 / vpRef.current.zoom),
-      home: () => setVp(DEFAULT_VIEWPORT),
+      zoomBy: (factor) => {
+        userMove();
+        zoomBy(factor);
+      },
+      resetZoom: () => {
+        userMove();
+        zoomBy(1 / vpRef.current.zoom);
+      },
+      home: () => {
+        userMove();
+        setVp(DEFAULT_VIEWPORT);
+      },
+      visibleWorld() {
+        const r = ref.current?.getBoundingClientRect();
+        return visibleWorld(vpRef.current, { w: r?.width ?? 0, h: r?.height ?? 0 });
+      },
+      size() {
+        const r = ref.current?.getBoundingClientRect();
+        return { w: r?.width ?? 0, h: r?.height ?? 0 };
+      },
+      centerOn(pt) {
+        const r = ref.current?.getBoundingClientRect();
+        if (!r) return;
+        const z = vpRef.current.zoom;
+        animateTo({ zoom: z, x: r.width / 2 - pt.x * z, y: r.height / 2 - pt.y * z });
+      },
       reveal(frame) {
         const r = ref.current?.getBoundingClientRect();
         if (!r) return;
         const from = vpRef.current;
         const to = revealViewport(from, frame, r.width, r.height);
         if (to === from) return;
-        cancelAnimationFrame(anim.current);
-        const t0 = performance.now();
-        const step = (t: number) => {
-          const k = Math.min(1, (t - t0) / 320);
-          const e = 1 - Math.pow(1 - k, 3); // ease-out cubic
-          setVp({ x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e, zoom: from.zoom + (to.zoom - from.zoom) * e });
-          if (k < 1) anim.current = requestAnimationFrame(step);
-        };
-        anim.current = requestAnimationFrame(step);
+        animateTo(to);
       },
     };
+    /** Eases the view to `to` (ease-out cubic, 320 ms). */
+    function animateTo(to: Viewport) {
+      const from = vpRef.current;
+      cancelAnimationFrame(anim.current);
+      const t0 = performance.now();
+      const step = (t: number) => {
+        const k = Math.min(1, (t - t0) / 320);
+        const e = 1 - Math.pow(1 - k, 3); // ease-out cubic
+        setVp({ x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e, zoom: from.zoom + (to.zoom - from.zoom) * e });
+        if (k < 1) anim.current = requestAnimationFrame(step);
+      };
+      anim.current = requestAnimationFrame(step);
+    }
     return () => {
       controlRef.current = null;
     };
-  }, [controlRef, zoomBy]);
+  }, [controlRef, zoomBy, userMove]);
 
   // Wheel needs a non-passive listener to stop the page itself zooming.
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
+      userMove();
       const forceZoom = e.ctrlKey || e.metaKey;
       if (!forceZoom && !e.shiftKey && ownsWheel(e.target, el)) return;
       e.preventDefault();
@@ -167,7 +213,7 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [zoomBy]);
+  }, [zoomBy, userMove]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -178,11 +224,12 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
       else if (e.key === '=' || e.key === '+') zoomBy(1.2);
       else if (e.key === '-') zoomBy(1 / 1.2);
       else return;
+      userMove();
       e.preventDefault();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [zoomBy]);
+  }, [zoomBy, userMove]);
 
   const onPointerDown = (e: React.PointerEvent) => {
     // Only the background pans; artifacts handle their own pointers.
@@ -227,6 +274,7 @@ export function BoardCanvas({ initialViewport, onViewportChange, isEmpty, contro
           backgroundSize: `${gap}px ${gap}px`,
           backgroundPosition: `${vp.x}px ${vp.y}px`,
         }}
+        onPointerDownCapture={userMove}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}

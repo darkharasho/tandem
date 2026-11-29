@@ -77,6 +77,183 @@ const done = () =>
   });
 
 describe('AgentRunner', () => {
+  it('streams reasoning and live progress for tool calls', async () => {
+    const ev = (event: unknown) => ({ type: 'stream_event', parent_tool_use_id: null, event });
+    const r = runner(
+      fake([
+        init('s1'),
+        ev({ type: 'message_start' }),
+        ev({ type: 'content_block_start', content_block: { type: 'thinking' } }),
+        ev({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'Planning a timer.' } }),
+        ev({ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu1', name: 'mcp__canvas__create_artifact' } }),
+        ev({ type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '{"title":"Timer","source":"<div>' } }),
+        ev({ type: 'content_block_stop' }),
+        ev({ type: 'message_start' }),
+        ok,
+      ]),
+    );
+    await r.send(ws, board, 'make a timer');
+    await done();
+    expect(events.filter((e) => e.type === 'thinking').map((e) => (e as { delta: string }).delta)).toEqual(['Planning a timer.']);
+    const labels = events.filter((e) => e.type === 'progress').map((e) => (e as { label: string | null }).label);
+    expect(labels).toEqual(['Thinking', 'Building an artifact', 'Building “Timer”', null]);
+    expect(calls[0].options.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+  });
+
+  describe('live drafts', () => {
+    const ev = (event: unknown) => ({ type: 'stream_event', parent_tool_use_id: null, event });
+    const tu = (id: string, name: string) => ev({ type: 'content_block_start', content_block: { type: 'tool_use', id, name } });
+    const json = (partial_json: string) => ev({ type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json } });
+    const stop = ev({ type: 'content_block_stop' });
+    const result = (id: string, isError: boolean) => ({
+      type: 'user',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: isError }] },
+    });
+    type Draft = Extract<AgentEvent, { type: 'draft' }>;
+    const drafts = (id: string) => events.filter((e): e is Draft => e.type === 'draft' && e.id === id);
+
+    it('streams a draft card and lands the artifact on it', async () => {
+      const r = runner(
+        fake([
+          init('s1'),
+          tu('t1', 'mcp__canvas__create_artifact'),
+          json('{"kind":"markdown","title":"Notes","source":"# Hel'),
+          json('lo"}'),
+          stop,
+          (args: { options: Record<string, unknown> }) => callTool(args, 'create_artifact', { kind: 'markdown', title: 'Notes', source: '# Hello' }),
+          result('t1', false),
+          ok,
+        ]),
+      );
+      await r.send(ws, board, 'notes');
+      await done();
+      const d = drafts('t1');
+      expect(d[0].phase).toBe('start');
+      expect(d.at(-1)!.phase).toBe('end');
+      const deltas = d.filter((x) => x.phase === 'delta');
+      expect(deltas.length).toBeGreaterThan(0);
+      expect(deltas.at(-1)).toMatchObject({ source: '# Hello', title: 'Notes', kind: 'markdown' });
+      const settled = deltas.find((x) => x.frame)!.frame!;
+      const created = events.find((e) => e.type === 'artifact' && e.op === 'created') as Extract<AgentEvent, { type: 'artifact' }>;
+      expect(created.draftId).toBe('t1');
+      expect({ x: created.artifact.x, y: created.artifact.y }).toEqual({ x: settled.x, y: settled.y });
+    });
+
+    const twoCards = async (interleaved: boolean) => {
+      const make = (title: string) => (args: { options: Record<string, unknown> }) =>
+        callTool(args, 'create_artifact', { kind: 'markdown', title, source: `# ${title}` });
+      const block = (id: string, title: string) => [tu(id, 'mcp__canvas__create_artifact'), json(`{"kind":"markdown","title":"${title}","source":"# ${title}"}`), stop];
+      const script = interleaved
+        ? [init('s1'), ...block('t1', 'A'), make('A'), result('t1', false), ...block('t2', 'B'), make('B'), result('t2', false), ok]
+        : [init('s1'), ...block('t1', 'A'), ...block('t2', 'B'), make('A'), make('B'), result('t1', false), result('t2', false), ok];
+      const r = runner(fake(script));
+      await r.send(ws, board, 'two');
+      await done();
+      const arts = (await store.getBoard(ws, board)).artifacts;
+      expect(arts).toHaveLength(2);
+      const [a, b] = arts;
+      expect(b.x).toBeGreaterThanOrEqual(a.x + a.w);
+    };
+    it("a failed card doesn't move the next one off its draft", async () => {
+      const block = (id: string, kind: string, title: string, source: string) => [
+        tu(id, 'mcp__canvas__create_artifact'),
+        json(JSON.stringify({ kind, title, source })),
+        stop,
+      ];
+      const r = runner(
+        fake([
+          init('s1'),
+          ...block('t1', 'diagram', 'Bad', 'not json'),
+          ...block('t2', 'markdown', 'Good', '# g'),
+          (args: { options: Record<string, unknown> }) => callTool(args, 'create_artifact', { kind: 'diagram', title: 'Bad', source: 'not json' }).catch(() => ''),
+          (args: { options: Record<string, unknown> }) => callTool(args, 'create_artifact', { kind: 'markdown', title: 'Good', source: '# g' }),
+          result('t1', true),
+          result('t2', false),
+          ...block('t3', 'markdown', 'Next', '# n'),
+          (args: { options: Record<string, unknown> }) => callTool(args, 'create_artifact', { kind: 'markdown', title: 'Next', source: '# n' }),
+          result('t3', false),
+          ok,
+        ]),
+      );
+      await r.send(ws, board, 'cards');
+      await done();
+      const settled = (id: string) => drafts(id).find((x) => x.frame && x.phase === 'delta')!.frame!;
+      const arts = (await store.getBoard(ws, board)).artifacts;
+      const good = arts.find((a) => a.title === 'Good')!;
+      const next = arts.find((a) => a.title === 'Next')!;
+      expect({ x: good.x, y: good.y }).toEqual({ x: settled('t2').x, y: settled('t2').y });
+      expect({ x: next.x, y: next.y }).toEqual({ x: settled('t3').x, y: settled('t3').y });
+      expect(next.x).toBe(good.x + 440 + 64);
+    });
+
+    it('two cards in one message get separate spots', () => twoCards(false));
+    it('two cards one after another get separate spots', () => twoCards(true));
+
+    it('cancels a draft whose tool failed', async () => {
+      const r = runner(
+        fake([
+          init('s1'),
+          tu('t1', 'mcp__canvas__create_artifact'),
+          json('{"kind":"diagram","title":"D","source":"not json"}'),
+          stop,
+          (args: { options: Record<string, unknown> }) => callTool(args, 'create_artifact', { kind: 'diagram', title: 'D', source: 'not json' }).catch(() => ''),
+          result('t1', true),
+          ok,
+        ]),
+      );
+      await r.send(ws, board, 'diagram');
+      await done();
+      const d = drafts('t1');
+      expect(d.at(-1)!.phase).toBe('cancel');
+      expect(d.some((x) => x.phase === 'end')).toBe(false);
+    });
+
+    it('cancels open drafts when the turn is stopped', async () => {
+      let r!: AgentRunner;
+      r = runner(
+        fake([
+          init('s1'),
+          tu('t1', 'mcp__canvas__create_artifact'),
+          json('{"kind":"html","title":"T","source":"<p>'),
+          async () => r.stop(ws, board),
+          json('more'),
+          ok,
+        ]),
+      );
+      await r.send(ws, board, 'x');
+      await done();
+      const i = events.findIndex((e) => e.type === 'draft' && e.phase === 'cancel' && e.id === 't1');
+      expect(i).toBeGreaterThan(-1);
+      expect(i).toBeLessThan(events.findIndex((e) => e.type === 'done'));
+    });
+
+    it('cancels open drafts when the turn errors', async () => {
+      const r = runner(
+        fake([
+          init('s1'),
+          tu('t1', 'mcp__canvas__update_artifact'),
+          json('{"id":"a1","source":"<p>'),
+          { type: 'result', subtype: 'error_during_execution', is_error: true, result: 'boom' },
+        ]),
+      );
+      await r.send(ws, board, 'x');
+      await done();
+      const d = drafts('t1');
+      expect(d[0]).toMatchObject({ phase: 'start', tool: 'update' });
+      expect(d.at(-1)!.phase).toBe('cancel');
+    });
+
+    it('progress carries the tool and its target', async () => {
+      const r = runner(fake([init('s1'), tu('t2', 'mcp__canvas__read_artifact'), json('{"id":"a1"}'), stop, ok]));
+      await r.send(ws, board, 'x');
+      await done();
+      const p = events.filter((e) => e.type === 'progress') as Extract<AgentEvent, { type: 'progress' }>[];
+      expect(p.some((e) => e.tool === 'read_artifact' && e.target?.id === 'a1')).toBe(true);
+      expect(events.some((e) => e.type === 'draft')).toBe(false);
+    });
+  });
+
   it('streams text, saves both messages and the session id', async () => {
     const r = runner(fake([init('s1'), blockStart, text('Made a '), text('chart.'), blockStart, text('Try it.'), ok]));
     await r.send(ws, board, '  build a chart  ');
@@ -87,6 +264,17 @@ describe('AgentRunner', () => {
     expect(conv.sessionId).toBe('s1');
     expect(conv.messages.map((m) => m.role)).toEqual(['user', 'assistant']);
     expect(r.isRunning(ws, board)).toBe(false);
+  });
+
+  it('sends the selection with the message', async () => {
+    const a = await store.createArtifact(ws, board, { kind: 'html', title: 'Calc', source: '<p>x</p>', frame: { x: 0, y: 0, w: 200, h: 200 } });
+    const r = runner(fake([init('s1'), ok]));
+    await r.send(ws, board, 'tweak this', [], [a.id, a.id, 'x', 7 as unknown as string]);
+    await done();
+    const conv = await store.readConversation(ws, board);
+    expect(conv.messages[0].refs).toEqual([a.id, 'x']);
+    expect(calls[0].prompt).toContain(`[Selected (the user's message is about these): artifact ${a.id} "Calc"]`);
+    expect(calls[0].prompt.endsWith('tweak this')).toBe(true);
   });
 
   it('locks the agent down to the canvas tools and includes the board note', async () => {

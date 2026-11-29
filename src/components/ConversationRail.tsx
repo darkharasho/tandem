@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ArrowUp, Check, ChevronDown, Eraser, FileCode2, FilePen, FilePlus2, ListChecks, MessageSquare, PanelRightClose, Send, Square, Tag, Terminal, Trash2 } from 'lucide-react';
+import { ArrowUp, Brain, Check, ChevronDown, Eraser, FileCode2, FilePen, FilePlus2, ListChecks, MessageSquare, PanelRightClose, Send, Square, Tag, Terminal, Trash2, X } from 'lucide-react';
 import type { ActivityItem, ApprovalDecision, ApprovalRequest, ConversationMessage, Note } from '../../shared/types';
 import { noteNumber, useNotes } from '../lib/notesStore';
-import { revealArtifact, revealItem, revealNote } from './BoardView';
+import { highlightOnBoard, revealAny, revealArtifact, revealItem, revealNote } from './BoardView';
+import { AI_COLOR } from '../lib/presence';
 
 const api = window.tandem;
 
@@ -12,17 +13,31 @@ interface Props {
   workspaceId: string;
   boardId: string;
   boardName: string;
+  /** What's selected on the board; it goes along with the next message. */
+  selection: string[];
+  /** A label for every artifact and item on the board, by id. */
+  boardRefs: Record<string, string>;
   onCollapse: () => void;
 }
+
+/** Labels of the board's things, for links and chips in the conversation. */
+const RefsContext = createContext<Record<string, string>>({});
 
 interface Live {
   id: string;
   text: string;
   activity: ActivityItem[];
+  /** Summarized reasoning so far (live only; not saved). */
+  thinking: string;
+  /** What the model is doing right now, when known. */
+  label: string | null;
+  startedAt: number;
 }
 
+const newLive = (id: string, text = ''): Live => ({ id, text, activity: [], thinking: '', label: null, startedAt: Date.now() });
+
 /** The slim side conversation: direction in, short notes out (the work lands on the board). */
-export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }: Props) {
+export function ConversationRail({ workspaceId, boardId, boardName, selection, boardRefs, onCollapse }: Props) {
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [live, setLive] = useState<Live | null>(null);
   const [draft, setDraft] = useState('');
@@ -55,7 +70,7 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
         setMessages(c.messages);
         setApprovals(waiting);
         // Switched back mid-reply: earlier deltas went to the other view; show progress from here on.
-        if (isRunning) setLive({ id: 'pending', text: '', activity: [] });
+        if (isRunning) setLive(newLive('pending'));
         // …and if that was a plan, stay busy until its run ends.
         if (isRunning && c.messages.at(-1)?.planStep) setPlanBusy(true);
       })
@@ -72,11 +87,17 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
         switch (e.type) {
           case 'start':
             setMessages((m) => [...m, e.user]);
-            setLive({ id: e.assistantId, text: '', activity: [] });
+            setLive(newLive(e.assistantId));
             stick.current = true;
             break;
           case 'text':
-            setLive((l) => (l ? { ...l, text: l.text + e.delta } : { id: 'pending', text: e.delta, activity: [] }));
+            setLive((l) => (l ? { ...l, text: l.text + e.delta } : newLive('pending', e.delta)));
+            break;
+          case 'thinking':
+            setLive((l) => (l ? { ...l, thinking: l.thinking + e.delta } : { ...newLive('pending'), thinking: e.delta }));
+            break;
+          case 'progress':
+            setLive((l) => (l ? { ...l, label: e.label } : { ...newLive('pending'), label: e.label }));
             break;
           case 'activity':
             setLive((l) => (l ? { ...l, activity: [...l.activity, e.item] } : l));
@@ -116,6 +137,11 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
   const allNotes = useNotes((s) => s.notes);
   const openNotes = useMemo(() => allNotes.filter((n) => n.status === 'open'), [allNotes]);
 
+  // The selection goes with the message, minus any chip the user dropped for this one.
+  const [dropped, setDropped] = useState<string[]>([]);
+  useEffect(() => setDropped([]), [selection]);
+  const refs = useMemo(() => selection.filter((id) => boardRefs[id] !== undefined && !dropped.includes(id)), [selection, boardRefs, dropped]);
+
   const send = useCallback(
     async (noteIds?: string[]) => {
       const text = draft.trim();
@@ -123,13 +149,15 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
       setDraft('');
       setNotice(null);
       try {
-        await api.agent.send(workspaceId, boardId, text, noteIds);
+        await api.agent.send(workspaceId, boardId, text, noteIds, refs);
+        // Sent with this message; a new selection starts the next one's.
+        setDropped((d) => [...d, ...refs]);
       } catch (err) {
         setDraft(text);
         setNotice(err instanceof Error ? err.message : String(err));
       }
     },
-    [draft, running, workspaceId, boardId],
+    [draft, running, workspaceId, boardId, refs],
   );
 
   const reset = async () => {
@@ -143,109 +171,137 @@ export function ConversationRail({ workspaceId, boardId, boardName, onCollapse }
   };
 
   return (
-    <aside className="flex h-full w-[var(--rail-w)] flex-col border-l border-hairline bg-s1" aria-label="Conversation">
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-hairline px-3">
-        <div className="min-w-0">
-          <div className="text-[11px] uppercase tracking-[0.08em] text-fg-3">Conversation</div>
-          <div className="truncate text-[12px] text-fg-2">{boardName}</div>
-        </div>
-        <div className="flex items-center gap-0.5">
-          {messages.length > 0 && (
-            <button
-              className={`flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] ${
-                confirmReset ? 'bg-danger/15 text-danger' : 'text-fg-3 hover:bg-s4 hover:text-fg'
-              }`}
-              onClick={() => (confirmReset ? void reset() : setConfirmReset(true))}
-              onMouseLeave={() => setConfirmReset(false)}
-              disabled={running}
-              title="Start a new conversation (the board stays as it is)"
-            >
-              <Eraser size={13} />
-              {confirmReset && 'New conversation?'}
-            </button>
-          )}
-          <button
-            className="flex h-7 w-7 items-center justify-center rounded-md text-fg-3 hover:bg-s4 hover:text-fg"
-            onClick={onCollapse}
-            title="Hide conversation (Ctrl+\\)"
-            aria-label="Hide conversation"
-          >
-            <PanelRightClose size={15} />
-          </button>
-        </div>
-      </header>
-
-      <div
-        ref={listRef}
-        className="flex-1 space-y-4 overflow-y-auto px-3 py-4"
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-        }}
-      >
-        {messages.length === 0 && !live ? (
-          <div className="space-y-3 px-1 pt-6 text-[12.5px] leading-relaxed text-fg-3">
-            <p>Set direction here: what to build, what to change, what to try next. The work shows up on the board.</p>
-            <p className="text-fg-3/80">Try “a pomodoro timer with a session log”, or “diagram how our checkout works”.</p>
+    <RefsContext.Provider value={boardRefs}>
+      <aside className="flex h-full w-[var(--rail-w)] flex-col border-l border-hairline bg-s1" aria-label="Conversation">
+        <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-hairline px-3">
+          <div className="min-w-0">
+            <div className="text-[11px] uppercase tracking-[0.08em] text-fg-3">Conversation</div>
+            <div className="truncate text-[12px] text-fg-2">{boardName}</div>
           </div>
-        ) : (
-          messages.map((m) => <Message key={m.id} m={m} notes={allNotes} />)
-        )}
-        {live && <LiveReply live={live} />}
-      </div>
+          <div className="flex items-center gap-0.5">
+            {messages.length > 0 && (
+              <button
+                className={`flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] ${
+                  confirmReset ? 'bg-danger/15 text-danger' : 'text-fg-3 hover:bg-s4 hover:text-fg'
+                }`}
+                onClick={() => (confirmReset ? void reset() : setConfirmReset(true))}
+                onMouseLeave={() => setConfirmReset(false)}
+                disabled={running}
+                title="Start a new conversation (the board stays as it is)"
+              >
+                <Eraser size={13} />
+                {confirmReset && 'New conversation?'}
+              </button>
+            )}
+            <button
+              className="flex h-7 w-7 items-center justify-center rounded-md text-fg-3 hover:bg-s4 hover:text-fg"
+              onClick={onCollapse}
+              title="Hide conversation (Ctrl+\\)"
+              aria-label="Hide conversation"
+            >
+              <PanelRightClose size={15} />
+            </button>
+          </div>
+        </header>
 
-      <div className="shrink-0 p-3 pt-0">
-        {notice && <div className="mb-2 px-1 text-[12px] text-danger select-text">{notice}</div>}
-        {approvals.map((r) => (
-          <ApprovalCard
-            key={r.id}
-            request={r}
-            onDecide={(d) =>
-              void api.agent.approve(workspaceId, boardId, r.id, d).catch((err: unknown) => setNotice(err instanceof Error ? err.message : String(err)))
-            }
-          />
-        ))}
-        {openNotes.length > 0 && (
-          <NotesTray notes={openNotes} all={allNotes} running={running} hasDraft={!!draft.trim()} onSend={() => void send(openNotes.map((n) => n.id))} />
-        )}
-        <div className="flex items-end gap-2 rounded-xl border border-subtle bg-s2 p-2 transition-colors focus-within:border-strong">
-          <textarea
-            ref={inputRef}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void send();
-              }
-            }}
-            rows={1}
-            placeholder={planBusy ? 'Running the plan…' : running ? 'Working on it…' : 'What should we build?'}
-            className="max-h-[168px] min-h-[24px] flex-1 resize-none bg-transparent px-1 py-0.5 text-[13.5px] leading-relaxed text-fg outline-none placeholder:text-fg-3"
-            aria-label="Message"
-          />
-          {running ? (
-            <button
-              onClick={() => void api.agent.stop(workspaceId, boardId)}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-s4 text-fg hover:bg-danger/80"
-              aria-label="Stop"
-              title="Stop"
-            >
-              <Square size={11} fill="currentColor" />
-            </button>
+        <div
+          ref={listRef}
+          className="flex-1 space-y-4 overflow-y-auto px-3 py-4"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          }}
+        >
+          {messages.length === 0 && !live ? (
+            <div className="space-y-3 px-1 pt-6 text-[12.5px] leading-relaxed text-fg-3">
+              <p>Set direction here: what to build, what to change, what to try next. The work shows up on the board.</p>
+              <p className="text-fg-3/80">Try “a pomodoro timer with a session log”, or “diagram how our checkout works”.</p>
+            </div>
           ) : (
-            <button
-              onClick={() => void send()}
-              disabled={!draft.trim()}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent text-s0 transition-opacity hover:bg-accent-hover disabled:opacity-25"
-              aria-label="Send"
-            >
-              <ArrowUp size={15} strokeWidth={2.4} />
-            </button>
+            messages.map((m) => <Message key={m.id} m={m} notes={allNotes} />)
           )}
+          {live && <LiveReply live={live} />}
         </div>
-      </div>
-    </aside>
+
+        <div className="shrink-0 p-3 pt-0">
+          {notice && <div className="mb-2 px-1 text-[12px] text-danger select-text">{notice}</div>}
+          {approvals.map((r) => (
+            <ApprovalCard
+              key={r.id}
+              request={r}
+              onDecide={(d) =>
+                void api.agent.approve(workspaceId, boardId, r.id, d).catch((err: unknown) => setNotice(err instanceof Error ? err.message : String(err)))
+              }
+            />
+          ))}
+          {openNotes.length > 0 && (
+            <NotesTray notes={openNotes} all={allNotes} running={running} hasDraft={!!draft.trim()} onSend={() => void send(openNotes.map((n) => n.id))} />
+          )}
+          {refs.length > 0 && (
+            <div className="mb-1.5 flex flex-wrap items-center gap-1 px-1 text-[11px] text-fg-3">
+              <span>With</span>
+              {refs.map((id) => (
+                <span
+                  key={id}
+                  className="flex max-w-[180px] items-center gap-1 rounded-md border border-subtle bg-s2 py-0.5 pl-1.5 pr-0.5 text-[11.5px] text-fg-2"
+                  onMouseEnter={() => highlightOnBoard(id)}
+                  onMouseLeave={() => highlightOnBoard(null)}
+                >
+                  <span className="truncate">{boardRefs[id]}</span>
+                  <button
+                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-fg-3 hover:bg-s4 hover:text-fg"
+                    onClick={() => {
+                      highlightOnBoard(null);
+                      setDropped((d) => [...d, id]);
+                    }}
+                    aria-label={`Don't send ${boardRefs[id]}`}
+                    title="Leave this out of the message"
+                  >
+                    <X size={10} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="flex items-end gap-2 rounded-xl border border-subtle bg-s2 p-2 transition-colors focus-within:border-strong">
+            <textarea
+              ref={inputRef}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+              rows={1}
+              placeholder={planBusy ? 'Running the plan…' : running ? 'Working on it…' : 'What should we build?'}
+              className="max-h-[168px] min-h-[24px] flex-1 resize-none bg-transparent px-1 py-0.5 text-[13.5px] leading-relaxed text-fg outline-none placeholder:text-fg-3"
+              aria-label="Message"
+            />
+            {running ? (
+              <button
+                onClick={() => void api.agent.stop(workspaceId, boardId)}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-s4 text-fg hover:bg-danger/80"
+                aria-label="Stop"
+                title="Stop"
+              >
+                <Square size={11} fill="currentColor" />
+              </button>
+            ) : (
+              <button
+                onClick={() => void send()}
+                disabled={!draft.trim()}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent text-s0 transition-opacity hover:bg-accent-hover disabled:opacity-25"
+                aria-label="Send"
+              >
+                <ArrowUp size={15} strokeWidth={2.4} />
+              </button>
+            )}
+          </div>
+        </div>
+      </aside>
+    </RefsContext.Provider>
   );
 }
 
@@ -268,6 +324,7 @@ function Message({ m, notes }: { m: ConversationMessage; notes: Note[] }) {
       <div className="ml-6 space-y-2 rounded-lg rounded-br-sm bg-s3 px-3 py-2">
         <div className="whitespace-pre-wrap text-[13.5px] leading-relaxed text-fg select-text">{m.text}</div>
         {m.noteIds && m.noteIds.length > 0 && <NoteChips ids={m.noteIds} notes={notes} />}
+        {m.refs && m.refs.length > 0 && <RefChips ids={m.refs} />}
       </div>
     );
   }
@@ -282,12 +339,15 @@ function Message({ m, notes }: { m: ConversationMessage; notes: Note[] }) {
 }
 
 function LiveReply({ live }: { live: Live }) {
+  const elapsed = useElapsed(live.startedAt);
+  const fallback = live.activity.length ? (live.activity.some((i) => !onBoard(i) && i.kind !== 'deleted') ? 'Working' : 'Working on the board') : 'Thinking';
   return (
     <div className="space-y-2 px-1">
+      {live.thinking.trim() && <Thoughts text={live.thinking} settled={!!live.text || live.activity.length > 0} />}
       {live.activity.length > 0 && <Activity items={live.activity} />}
       {live.text ? <ReplyText text={live.text} /> : null}
       <div className="flex items-center gap-1.5 text-[11.5px] text-fg-3" aria-live="polite">
-        <span className="flex gap-0.5">
+        <span className="flex shrink-0 gap-0.5">
           {[0, 1, 2].map((i) => (
             <span
               key={i}
@@ -296,8 +356,59 @@ function LiveReply({ live }: { live: Live }) {
             />
           ))}
         </span>
-        {live.activity.length ? (live.activity.some((i) => !onBoard(i) && i.kind !== 'deleted') ? 'Working' : 'Working on the board') : 'Thinking'}
+        <span className="min-w-0 truncate">{live.label ?? fallback}…</span>
+        {elapsed >= 3 && <span className="ml-auto shrink-0 tabular-nums text-fg-3/70">{formatElapsed(elapsed)}</span>}
       </div>
+    </div>
+  );
+}
+
+/** Seconds since `from`, ticking once a second. */
+function useElapsed(from: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return Math.max(0, Math.floor((now - from) / 1000));
+}
+
+const formatElapsed = (s: number) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`);
+
+/**
+ * The model's reasoning as it streams: the latest few lines, fading at the top,
+ * expandable to the whole thing. Folds to a one-line toggle once the reply
+ * itself starts arriving.
+ */
+function Thoughts({ text, settled }: { text: string; settled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const tailRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = tailRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [text, open]);
+  const showTail = open || !settled;
+  return (
+    <div className="rounded-md border border-hairline bg-s2/60">
+      <button
+        className="flex w-full items-center gap-1.5 px-2 py-1 text-left text-[11px] text-fg-3 hover:text-fg-2"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+      >
+        <Brain size={11} className="shrink-0 text-accent/80" />
+        <span>{settled ? 'Reasoning' : 'Reasoning…'}</span>
+        <ChevronDown size={11} className={`ml-auto shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {showTail && (
+        <div
+          ref={tailRef}
+          className={`overflow-y-auto whitespace-pre-wrap px-2 pb-1.5 text-[11.5px] leading-relaxed text-fg-3 select-text ${
+            open ? 'max-h-64' : 'max-h-[4.6em] overflow-hidden [mask-image:linear-gradient(to_bottom,transparent,black_45%)]'
+          }`}
+        >
+          {text.trim()}
+        </div>
+      )}
     </div>
   );
 }
@@ -371,6 +482,8 @@ function Activity({ items }: { items: ActivityItem[] }) {
             if (i.itemId) revealItem(i.itemId);
             else if (i.artifactId) revealArtifact(i.artifactId);
           }}
+          onMouseEnter={() => onBoard(i) && highlightOnBoard(i.itemId ?? i.artifactId ?? null)}
+          onMouseLeave={() => highlightOnBoard(null)}
           title={onBoard(i) ? 'Show on the board' : i.title}
         >
           <span className={i.kind === 'deleted' ? '' : 'text-accent'}>{ACTIVITY_ICON[i.kind]}</span>
@@ -383,27 +496,74 @@ function Activity({ items }: { items: ActivityItem[] }) {
   );
 }
 
+const BOARD_LINK = /^tandem:(.+)$/;
+
 function ReplyText({ text }: { text: string }) {
+  const refs = useContext(RefsContext);
+  const noteIds = useNotes((s) => s.notes);
   return (
     <div className="md-body md-compact select-text">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        urlTransform={(u) => (BOARD_LINK.test(u) ? u : defaultUrlTransform(u))}
         components={{
-          a: ({ href, children }) => (
-            <a
-              href={href}
-              onClick={(e) => {
-                e.preventDefault();
-                if (href && /^https?:\/\//.test(href)) window.open(href);
-              }}
-            >
-              {children}
-            </a>
-          ),
+          a: ({ href, children }) => {
+            const id = href?.match(BOARD_LINK)?.[1];
+            if (id !== undefined) {
+              // A link to something on the board; plain text if it's gone.
+              if (refs[id] === undefined && !noteIds.some((n) => n.id === id)) return <>{children}</>;
+              return (
+                <button
+                  className="mx-px inline rounded px-1 py-px align-baseline font-medium hover:brightness-125"
+                  style={{ color: AI_COLOR, background: `${AI_COLOR}1f` }}
+                  onClick={() => revealAny(id)}
+                  onMouseEnter={() => highlightOnBoard(id)}
+                  onMouseLeave={() => highlightOnBoard(null)}
+                  title="Show on the board"
+                >
+                  {children}
+                </button>
+              );
+            }
+            return (
+              <a
+                href={href}
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (href && /^https?:\/\//.test(href)) window.open(href);
+                }}
+              >
+                {children}
+              </a>
+            );
+          },
         }}
       >
         {text}
       </ReactMarkdown>
+    </div>
+  );
+}
+
+/** The board things a message was about; each shows its thing on the board. */
+function RefChips({ ids }: { ids: string[] }) {
+  const refs = useContext(RefsContext);
+  const known = ids.filter((id) => refs[id] !== undefined);
+  if (!known.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1">
+      {known.map((id) => (
+        <button
+          key={id}
+          className="flex max-w-full items-center rounded-md border border-subtle bg-s2 px-1.5 py-0.5 text-[11.5px] text-fg-2 hover:border-strong hover:text-fg"
+          onClick={() => revealAny(id)}
+          onMouseEnter={() => highlightOnBoard(id)}
+          onMouseLeave={() => highlightOnBoard(null)}
+          title="Show on the board"
+        >
+          <span className="truncate">{refs[id]}</span>
+        </button>
+      ))}
     </div>
   );
 }

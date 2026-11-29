@@ -16,9 +16,11 @@ import { StoreError, type WorkspaceStore } from '../workspaceStore';
 import { CanvasTools, describeNote } from './canvasTools';
 import { buildCanvasServer, CANVAS_SERVER, CANVAS_TOOL_NAMES } from './agentTools';
 import { decideAccess, PROJECT_TOOLS } from './projectAccess';
+import { bareTool, toolLabel, toolTarget } from './progress';
+import { DraftTracker, StreamedInput } from './drafts';
 import { commitStep, fileVersions, onBranch, revertStep, snapshot, startBranch, type StepCommit } from '../planGit';
 import { allPassed, checksFor, detectChecks, failureReport, runCheck, type Check } from '../planChecks';
-import { PROJECT_PROMPT, SYSTEM_PROMPT, boardNote, checksFixPrompt, itemsBlock, notesBlock, planStepPrompt } from './prompt';
+import { PROJECT_PROMPT, SYSTEM_PROMPT, boardNote, checksFixPrompt, itemsBlock, notesBlock, planStepPrompt, selectedBlock } from './prompt';
 
 export const MODEL = 'claude-opus-5-5';
 const EFFORT = 'high';
@@ -28,6 +30,8 @@ const MAX_PROJECT_TURNS = 200;
 const RECAP_MESSAGES = 16;
 /** Longest step title kept in a commit subject. */
 const SUBJECT_TITLE = 60;
+/** How often a streaming tool call's progress label is refreshed. */
+const PROGRESS_MS = 250;
 
 /** The slice of the SDK's `query` the runner uses; swapped out in tests. */
 export type QueryFn = (args: { prompt: string; options: Record<string, unknown> }) => AsyncIterable<unknown>;
@@ -177,10 +181,11 @@ export class AgentRunner {
   }
 
   /** Records the user's message and starts the turn in the background. */
-  async send(ws: string, board: string, text: string, noteIds: string[] = []): Promise<void> {
+  async send(ws: string, board: string, text: string, noteIds: string[] = [], refs: string[] = []): Promise<void> {
     const k = key(ws, board);
     if (this.runs.has(k)) throw new BusyError('Tandem is still answering on this board.');
     const ids = [...new Set(Array.isArray(noteIds) ? noteIds.filter((x) => typeof x === 'string') : [])];
+    const selected = [...new Set(Array.isArray(refs) ? refs.filter((x) => typeof x === 'string') : [])];
     const clean = text.trim() || (ids.length ? `Please address ${ids.length === 1 ? 'this note' : 'these notes'}.` : '');
     if (!clean) return;
     const run: Run = { abort: new AbortController(), stopped: false };
@@ -192,6 +197,7 @@ export class AgentRunner {
         text: clean,
         at: now(),
         ...(ids.length ? { noteIds: ids } : {}),
+        ...(selected.length ? { refs: selected } : {}),
       };
       const conv = await this.store.updateConversation(ws, board, (c) => ({ ...c, messages: [...c.messages, user] }));
       const assistantId = crypto.randomUUID();
@@ -235,13 +241,15 @@ export class AgentRunner {
     };
     const tools = new CanvasTools(this.store, ws, board, {
       activity: record,
-      artifact: (op, artifact) => this.emit({ ...base, type: 'artifact', op, artifact }),
+      artifact: (op, artifact, draftId) => this.emit({ ...base, type: 'artifact', op, artifact, ...(draftId ? { draftId } : {}) }),
       removed: (ids) => this.emit({ ...base, type: 'removed', ids }),
       note: (note) => this.emit({ ...base, type: 'note', note }),
       items: (items, removed) => this.emit({ ...base, type: 'items', items, ...(removed ? { removed } : {}) }),
       // Only from a conversation turn; a plan step can't start another plan.
       ...(run.plan ? {} : { startPlan: (id: string) => void (startPlan = id) }),
     }, user.planStep ? `Step ${user.planStep.n}: ${user.text.replace(/^Step \d+ of \d+:\s*/, '')}` : undefined);
+    // Live draft cards for artifacts being written; none outlive the turn.
+    const drafts = new DraftTracker((d) => this.emit({ ...base, type: 'draft', ...d }), tools);
 
     const attempt = async (resume: string | undefined, prefix: string) => {
       const workspace = await this.store.get(ws);
@@ -251,13 +259,15 @@ export class AgentRunner {
       const notes = notesBlock(b.notes.filter((n) => sent.has(n.id)).map((n) => describeNote(n, byId.get(n.artifactId))));
       const open = b.notes.filter((n) => n.status === 'open' && !sent.has(n.id)).length;
       const itemsText = itemsBlock(b.items, b.artifacts);
-      const prompt = `${prefix}${boardNote(b.name, b.artifacts, open)}${itemsText ? `\n${itemsText}` : ''}\n\n${notes}${promptText ?? user.text}`;
+      const selection = selectedBlock(user.refs ?? [], b.artifacts, b.items);
+      const prompt = `${prefix}${boardNote(b.name, b.artifacts, open)}${itemsText ? `\n${itemsText}` : ''}\n\n${notes}${selection}${promptText ?? user.text}`;
       const folder = workspace.folder;
       const options: Record<string, unknown> = {
         systemPrompt: folder ? `${SYSTEM_PROMPT}\n\n${PROJECT_PROMPT}` : SYSTEM_PROMPT,
         model: MODEL,
         effort: EFFORT,
-        thinking: { type: 'adaptive' },
+        // Summarized so the rail can show the model's reasoning while it works.
+        thinking: { type: 'adaptive', display: 'summarized' },
         // No user/project settings, hooks or plugins. A plain workspace has no
         // built-in tools: the canvas tools are the whole toolbox, and only they
         // are pre-approved. A project workspace adds file and shell tools in its
@@ -298,14 +308,62 @@ export class AgentRunner {
 
       const q = (await this.queryFn())({ prompt, options });
       let blockHadText = false;
+      // The tool call whose input is streaming, for the progress label, the cursor and drafts.
+      let toolName: string | undefined;
+      let toolId = '';
+      let toolInput = new StreamedInput();
+      let lastKey = JSON.stringify([null, undefined]);
+      let lastAt = 0;
+      let thought = false;
+      const progress = (label: string | null, force = true) => {
+        const target = toolName ? toolTarget(toolName, toolInput, toolId) : undefined;
+        const k = JSON.stringify([label, target]);
+        if (k === lastKey) return;
+        const t = Date.now();
+        if (!force && t - lastAt < PROGRESS_MS) return;
+        lastKey = k;
+        lastAt = t;
+        this.emit({ ...base, type: 'progress', label, ...(toolName ? { tool: bareTool(toolName) } : {}), ...(target ? { target } : {}) });
+      };
       for await (const raw of q) {
         const msg = raw as Record<string, any>;
         if (msg.type === 'system' && msg.subtype === 'init' && typeof msg.session_id === 'string') {
           newSession = msg.session_id;
+        } else if (msg.type === 'user' && !msg.parent_tool_use_id && Array.isArray(msg.message?.content)) {
+          for (const block of msg.message.content) {
+            if (block?.type === 'tool_result' && typeof block.tool_use_id === 'string') drafts.finished(block.tool_use_id, !block.is_error);
+          }
         } else if (msg.type === 'stream_event' && !msg.parent_tool_use_id) {
           const ev = msg.event;
-          if (ev?.type === 'content_block_start') {
+          if (ev?.type === 'message_start') {
+            progress(null);
+          } else if (ev?.type === 'content_block_start') {
             blockHadText = false;
+            const block = ev.content_block;
+            toolName = block?.type === 'tool_use' && typeof block.name === 'string' ? block.name : undefined;
+            toolId = toolName && typeof block.id === 'string' ? block.id : '';
+            toolInput = new StreamedInput();
+            if (toolName) {
+              if (toolId) await drafts.start(toolId, toolName);
+              progress(toolLabel(toolName, ''));
+            } else if (block?.type === 'thinking' || block?.type === 'redacted_thinking') {
+              progress('Thinking');
+              // Keep separate thoughts apart in the rail.
+              if (thought) this.emit({ ...base, type: 'thinking', delta: '\n\n' });
+            }
+            else if (block?.type === 'text') progress(null);
+          } else if (ev?.type === 'content_block_delta' && ev.delta?.type === 'thinking_delta' && typeof ev.delta.thinking === 'string') {
+            thought = true;
+            this.emit({ ...base, type: 'thinking', delta: ev.delta.thinking });
+          } else if (ev?.type === 'content_block_delta' && ev.delta?.type === 'input_json_delta' && toolName) {
+            toolInput.feed(typeof ev.delta.partial_json === 'string' ? ev.delta.partial_json : '');
+            if (toolId) await drafts.input(toolId, toolInput);
+            progress(toolLabel(toolName, toolInput.raw), false);
+          } else if (ev?.type === 'content_block_stop' && toolName) {
+            // Final size, then the tool runs.
+            if (toolId) await drafts.stop(toolId, toolInput);
+            progress(toolLabel(toolName, toolInput.raw));
+            toolName = undefined;
           } else if (ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && typeof ev.delta.text === 'string') {
             // Separate text from different blocks (text → tool call → text) with a blank line.
             const delta = !blockHadText && text && !text.endsWith('\n\n') ? `\n\n${ev.delta.text}` : ev.delta.text;
@@ -336,6 +394,7 @@ export class AgentRunner {
       if (!run.stopped) error = friendlyError(err instanceof Error ? err.message : String(err));
     }
 
+    drafts.cancelAll();
     const message: ConversationMessage = {
       id: assistantId,
       role: 'assistant',

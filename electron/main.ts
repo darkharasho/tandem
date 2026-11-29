@@ -268,7 +268,7 @@ function registerIpc() {
   });
   handle('artifacts:remove', (ws: string, board: string, ids: string[]) => store.removeArtifacts(ws, board, ids));
   handle('agent:conversation', (ws: string, board: string) => store.readConversation(ws, board));
-  handle('agent:send', (ws: string, board: string, text: string, noteIds?: string[]) => agent.send(ws, board, text, noteIds));
+  handle('agent:send', (ws: string, board: string, text: string, noteIds?: string[], refs?: string[]) => agent.send(ws, board, text, noteIds, refs));
   handle('boards:saveOrder', (ws: string, id: string, order: string[]) => store.saveOrder(ws, id, order));
   handle('items:create', (ws: string, board: string, input: NewItem) => store.createItem(ws, board, input));
   handle('items:update', (ws: string, board: string, patches: Record<string, ItemPatch>) => store.updateItems(ws, board, patches));

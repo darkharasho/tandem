@@ -48,9 +48,10 @@ export function buildCanvasServer(t: CanvasTools): McpSdkServerConfigWithInstanc
         {
           kind: KIND,
           title: z.string().describe('Short card title, a few words'),
-          source: z.string().describe('Full source: HTML, diagram JSON, Markdown, Mermaid, or plan JSON'),
+          // Size before source: the board places the live draft from these, before the source streams.
           width: z.number().int().min(180).max(2400).optional().describe('Card width in px; defaults suit each kind'),
           height: z.number().int().min(110).max(2400).optional(),
+          source: z.string().describe('Full source: HTML, diagram JSON, Markdown, Mermaid, or plan JSON'),
         },
         (a) => run(() => t.create(a)),
       ),

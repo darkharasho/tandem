@@ -24,6 +24,7 @@ export const SYSTEM_PROMPT = `You are the AI half of Tandem, a canvas-first work
 - If a request is open-ended, build a good first version and say what you assumed rather than asking a series of questions. Ask only when you can't make a sensible start.
 - Each user message begins with a [Board] note listing the artifacts on the board. Read an artifact before editing it unless you've seen its current source in this conversation; the user may have changed or rearranged things.
 - Tool results can include warnings. Fix the ones that would make the artifact misbehave.
+- When your reply mentions something on the board, link it by id so the user can jump to it: [Timer](tandem:artifact-id) for an artifact, sticky, shape or note. Only link ids you've seen this turn.
 
 ## Notes
 The user can pin notes to a spot in an artifact (an element, a diagram node, or the whole card). When a message comes with [Notes to address], act on each one, then call resolve_note for it with a short summary of what changed. If a note can't be done or needs a decision, leave it open and say why in your reply. Notes are anchored by element selector and nearby text, so use those to find the spot in the source; the selector may be stale if the artifact changed since, so trust the quoted text over it. Don't resolve notes you weren't asked about.
@@ -160,4 +161,27 @@ export function checksFixPrompt(plan: Pick<Artifact, 'id' | 'title'>, step: Plan
     '',
     "Fix the code so they pass. Don't change the checks themselves to make them pass, and don't call update_plan_step: Tandem runs the checks again when you finish.",
   ].join('\n');
+}
+
+const clip40 = (t: string) => {
+  const one = t.replace(/\s+/g, ' ').trim();
+  return one.length > 40 ? `${one.slice(0, 40)}…` : one;
+};
+
+/** "[Selected …]" line for the things the user had selected when they sent the message, or '' for none. */
+export function selectedBlock(refs: string[], artifacts: { id: string; kind: string; title: string }[], items: BoardItem[]): string {
+  const arts = new Map(artifacts.map((a) => [a.id, a]));
+  const its = new Map(items.map((i) => [i.id, i]));
+  const parts: string[] = [];
+  for (const id of refs) {
+    const a = arts.get(id);
+    if (a) {
+      parts.push(`artifact ${a.id} "${a.title}"`);
+      continue;
+    }
+    const i = its.get(id);
+    if (!i) continue;
+    parts.push(i.type === 'arrow' ? `arrow ${i.id}` : `${i.type} ${i.id} "${clip40(i.text)}"`);
+  }
+  return parts.length ? `[Selected (the user's message is about these): ${parts.join('; ')}]\n\n` : '';
 }

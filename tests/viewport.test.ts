@@ -43,3 +43,14 @@ describe('revealViewport', () => {
     expect(r.zoom).toBeCloseTo(0.5);
   });
 });
+
+describe('visibleWorld', () => {
+  it('is the world rect between the canvas corners', async () => {
+    const { visibleWorld, screenToWorld } = await import('../src/lib/viewport');
+    const vp = { x: 100, y: 50, zoom: 2 };
+    const tl = screenToWorld(vp, 0, 0);
+    const br = screenToWorld(vp, 800, 600);
+    expect(visibleWorld(vp, { w: 800, h: 600 })).toEqual({ x: tl.x, y: tl.y, w: br.x - tl.x, h: br.y - tl.y });
+    expect(visibleWorld(vp, { w: 800, h: 600 })).toEqual({ x: -50, y: -25, w: 400, h: 300 });
+  });
+});
