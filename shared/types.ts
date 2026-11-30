@@ -1,5 +1,6 @@
 // Data model shared by the main process (which owns the files) and the renderer.
 
+import type { AppSettings } from './settings';
 import type { RepoStatus } from './branchStatus';
 import type { DiagramLayout } from './diagram';
 
@@ -440,7 +441,8 @@ export type ApprovalDecision = 'allow' | 'always' | 'deny';
 /** The API the preload script exposes on `window.tandem`. */
 /** Auto-update progress, pushed from main as it changes. */
 export interface UpdateState {
-  phase: 'idle' | 'checking' | 'downloading' | 'ready' | 'error';
+  /** latest: a check the user asked for found nothing newer. off: this build can't update itself (dev, portable). */
+  phase: 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error' | 'off';
   version?: string;
   percent?: number;
   message?: string;
@@ -479,6 +481,10 @@ export interface TandemApi {
     cancel(): Promise<GitHubState>;
     signOut(): Promise<GitHubState>;
     onState(cb: (state: GitHubState) => void): () => void;
+  };
+  settings: {
+    get(): Promise<AppSettings>;
+    update(patch: Partial<AppSettings>): Promise<AppSettings>;
   };
   updates: {
     version(): Promise<string>;

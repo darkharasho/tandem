@@ -38,6 +38,10 @@ const api: TandemApi = {
       return () => ipcRenderer.removeListener('github:state', listener);
     },
   },
+  settings: {
+    get: () => call('settings:get'),
+    update: (patch) => call('settings:update', patch),
+  },
   updates: {
     version: () => ipcRenderer.invoke('update:version'),
     state: () => ipcRenderer.invoke('update:state'),

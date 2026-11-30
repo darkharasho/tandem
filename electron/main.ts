@@ -8,6 +8,7 @@ import { GitError, switchBranch } from './services/planGit';
 import { workspaceRepoStatus } from './services/repoStatus';
 import { claudeExecutable } from './services/agent/claudeBinary';
 import { registerUpdater } from './services/updater';
+import { SettingsStore } from './services/settingsStore';
 import { ignoreBrokenPipes } from './services/brokenPipe';
 import { GITHUB_CLIENT_ID, GitHubAuth, type StoredAuth } from './services/github';
 import { MIN_H, MIN_W, defaultBounds, isVisibleOn, loadWindowState, saveWindowState } from './services/windowState';
@@ -21,6 +22,7 @@ import {
 } from './services/artifactDocument';
 import type { ApprovalDecision, Frame, NewArtifact, Viewport, NewNote, NotePatch, NewItem, ItemPatch, PlanDoc } from '../shared/types';
 import type { DiagramLayout } from '../shared/diagram';
+import type { AppSettings } from '../shared/settings';
 
 ignoreBrokenPipes();
 
@@ -45,6 +47,10 @@ const agent = new AgentRunner(
   undefined,
   app.isPackaged ? claudeExecutable() : undefined,
 );
+
+// App-wide settings (model, effort, asking) live with the app, not the workspaces.
+const settings = new SettingsStore(path.join(app.getPath('userData'), 'settings.json'));
+agent.setSettings(() => settings.get());
 
 // GitHub sign-in for project workspaces. The token is stored only when the OS
 // can encrypt it (safeStorage); otherwise it lasts until Tandem quits.
@@ -227,6 +233,8 @@ function registerIpc() {
   handle('github:signIn', () => github.signIn());
   handle('github:cancel', () => github.cancel());
   handle('github:signOut', () => github.signOut());
+  handle('settings:get', () => settings.get());
+  handle('settings:update', (patch: Partial<AppSettings>) => settings.update(patch ?? {}));
   handle('workspaces:root', () => store.root);
   handle('workspaces:list', () => store.list());
   handle('workspaces:create', (name: string) => store.create(name));

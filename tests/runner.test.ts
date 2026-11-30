@@ -101,6 +101,16 @@ describe('AgentRunner', () => {
     expect(calls[0].options.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
   });
 
+  it('uses the model, effort and thinking display from settings', async () => {
+    const r = runner(fake([init('s1'), ok]));
+    r.setSettings(async () => ({ model: 'claude-haiku-5-5', effort: 'low', showThinking: false, neverAsk: false }));
+    await r.send(ws, board, 'hi');
+    await done();
+    expect(calls[0].options.model).toBe('claude-haiku-5-5');
+    expect(calls[0].options.effort).toBe('low');
+    expect(calls[0].options.thinking).toEqual({ type: 'adaptive', display: 'omitted' });
+  });
+
   describe('live drafts', () => {
     const ev = (event: unknown) => ({ type: 'stream_event', parent_tool_use_id: null, event });
     const tu = (id: string, name: string) => ev({ type: 'content_block_start', content_block: { type: 'tool_use', id, name } });
@@ -349,6 +359,30 @@ describe('AgentRunner', () => {
       });
       expect(result.behavior).toBe('allow');
       expect(d.message.activity).toEqual([{ kind: 'file', title: outside }]);
+    });
+
+    it('never asks when settings say so', async () => {
+      const outside = path.join(os.tmpdir(), 'tandem-elsewhere', 'y.ts');
+      let result: { behavior: string } | undefined;
+      const r = runner(
+        fake([
+          init('s1'),
+          async (args: { options: Record<string, unknown> }) => {
+            const signal = (args.options.abortController as AbortController).signal;
+            const can = args.options.canUseTool as CanUse;
+            const a = await can('Bash', { command: 'rm -rf build' }, { signal });
+            const b = await can('Write', { file_path: outside }, { signal });
+            result = a.behavior === 'allow' && b.behavior === 'allow' ? a : { behavior: 'ask' };
+          },
+          ok,
+        ]),
+      );
+      r.setSettings(async () => ({ model: 'claude-opus-5-5', effort: 'high', showThinking: true, neverAsk: true }));
+      await r.send(pws, pboard, 'implement it');
+      await done();
+      expect(result!.behavior).toBe('allow');
+      expect(events.some((e) => e.type === 'approval')).toBe(false);
+      expect((await store.get(pws)).autoApproveShell).toBeUndefined();
     });
 
     it('asks before a command and runs it once approved', async () => {

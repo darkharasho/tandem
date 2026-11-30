@@ -20,10 +20,9 @@ import { bareTool, toolLabel, toolTarget } from './progress';
 import { DraftTracker, StreamedInput } from './drafts';
 import { commitStep, fileVersions, onBranch, revertStep, snapshot, startBranch, switchBranch, type StepCommit } from '../planGit';
 import { allPassed, checksFor, detectChecks, failureReport, runCheck, type Check } from '../planChecks';
+import { DEFAULT_SETTINGS, type AppSettings } from '../../../shared/settings';
 import { PROJECT_PROMPT, SYSTEM_PROMPT, boardNote, checksFixPrompt, itemsBlock, notesBlock, planStepPrompt, selectedBlock } from './prompt';
 
-export const MODEL = 'claude-opus-5-5';
-const EFFORT = 'high';
 const MAX_TURNS = 40;
 /** Implementing in a codebase takes many more tool calls than building cards. */
 const MAX_PROJECT_TURNS = 200;
@@ -121,6 +120,8 @@ export class AgentRunner {
   private pending = new Map<string, Pending>();
   /** Extra environment for the agent's commands (e.g. GitHub credentials). */
   private extraEnv: () => Record<string, string> = () => ({});
+  /** The app's settings (model, effort…), read at the start of each turn. */
+  private settings: () => Promise<AppSettings> = async () => DEFAULT_SETTINGS;
 
   constructor(
     private store: WorkspaceStore,
@@ -132,6 +133,16 @@ export class AgentRunner {
 
   setEnv(fn: () => Record<string, string>): void {
     this.extraEnv = fn;
+  }
+
+  setSettings(fn: () => Promise<AppSettings>): void {
+    this.settings = fn;
+  }
+
+  /** The workspace allows commands and outside edits, or the app never asks. */
+  private async autoApproves(ws: string, workspace?: { autoApproveShell?: boolean }): Promise<boolean> {
+    if ((await this.settings().catch(() => DEFAULT_SETTINGS)).neverAsk) return true;
+    return (workspace ?? (await this.store.get(ws))).autoApproveShell === true;
   }
 
   approve(ws: string, board: string, id: string, decision: ApprovalDecision): void {
@@ -267,12 +278,13 @@ export class AgentRunner {
       const selection = selectedBlock(user.refs ?? [], b.artifacts, b.items);
       const prompt = `${prefix}${boardNote(b.name, b.artifacts, open)}${itemsText ? `\n${itemsText}` : ''}\n\n${notes}${selection}${promptText ?? user.text}`;
       const folder = workspace.folder;
+      const settings = await this.settings().catch(() => DEFAULT_SETTINGS);
       const options: Record<string, unknown> = {
         systemPrompt: folder ? `${SYSTEM_PROMPT}\n\n${PROJECT_PROMPT}` : SYSTEM_PROMPT,
-        model: MODEL,
-        effort: EFFORT,
+        model: settings.model,
+        effort: settings.effort,
         // Summarized so the rail can show the model's reasoning while it works.
-        thinking: { type: 'adaptive', display: 'summarized' },
+        thinking: { type: 'adaptive', display: settings.showThinking ? 'summarized' : 'omitted' },
         // No user/project settings, hooks or plugins. A plain workspace has no
         // built-in tools: the canvas tools are the whole toolbox, and only they
         // are pre-approved. A project workspace adds file and shell tools in its
@@ -291,7 +303,7 @@ export class AgentRunner {
           ? {
               env: { ...process.env, ...this.extraEnv() },
               canUseTool: async (toolName: string, input: Record<string, unknown>, opts: { signal: AbortSignal }) => {
-                const auto = (await this.store.get(ws)).autoApproveShell === true;
+                const auto = await this.autoApproves(ws);
                 let access = decideAccess(folder, toolName, input, auto);
                 if (access.behavior === 'ask' && access.kind === 'command' && run.approved?.has(commandKey(access.command))) {
                   access = { behavior: 'allow', activity: { kind: 'command', title: access.command } };
@@ -637,7 +649,7 @@ export class AgentRunner {
     const keys = list.map((c) => commandKey(c.command));
     const { run: pr } = await this.store.readPlan(ws, board, planId);
     const before = new Set(pr.checksApproved ?? []);
-    if (!workspace.autoApproveShell && !keys.every((k) => before.has(k))) {
+    if (!(await this.autoApproves(ws, workspace)) && !keys.every((k) => before.has(k))) {
       const decision = await this.ask(
         ws,
         board,

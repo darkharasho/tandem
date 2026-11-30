@@ -37,6 +37,7 @@ export function registerUpdater(getWindow: () => BrowserWindow | null) {
     (process.platform !== 'linux' || Boolean(process.env.APPIMAGE));
 
   if (!canUpdate) {
+    state = { phase: 'off' };
     ipcMain.handle('update:check', () => undefined);
     ipcMain.handle('update:install', () => undefined);
     return;
@@ -49,8 +50,11 @@ export function registerUpdater(getWindow: () => BrowserWindow | null) {
   autoUpdater.on('checking-for-update', () => {
     if (state.phase !== 'ready') set({ phase: 'checking' });
   });
+  // A check the user asked for reports its result; background checks stay quiet.
+  let manual = false;
   autoUpdater.on('update-not-available', () => {
-    if (state.phase !== 'ready') set({ phase: 'idle' });
+    if (state.phase !== 'ready') set({ phase: manual ? 'latest' : 'idle' });
+    manual = false;
   });
   autoUpdater.on('update-available', (info) => set({ phase: 'downloading', version: info.version, percent: 0 }));
   autoUpdater.on('download-progress', (p) =>
@@ -61,18 +65,20 @@ export function registerUpdater(getWindow: () => BrowserWindow | null) {
     console.error('[updater]', err?.message);
     // A failed background check isn't worth interrupting anyone for.
     if (state.phase === 'downloading') set({ phase: 'error', version: state.version, message: err?.message ?? 'Update failed' });
-    else if (state.phase === 'checking') set({ phase: 'idle' });
+    else if (state.phase === 'checking') set(manual ? { phase: 'error', message: err?.message ?? "Couldn't check for updates" } : { phase: 'idle' });
+    manual = false;
   });
 
-  const check = () => {
+  const check = (byUser = false) => {
     if (state.phase === 'downloading' || state.phase === 'ready') return;
+    manual = byUser;
     autoUpdater.checkForUpdates().catch(() => {});
   };
-  ipcMain.handle('update:check', () => check());
+  ipcMain.handle('update:check', () => check(true));
   ipcMain.handle('update:install', () => install(set));
 
-  setTimeout(check, 5000);
-  setInterval(check, RECHECK_MS).unref();
+  setTimeout(() => check(), 5000);
+  setInterval(() => check(), RECHECK_MS).unref();
 }
 
 async function install(set: (s: UpdateState) => void) {

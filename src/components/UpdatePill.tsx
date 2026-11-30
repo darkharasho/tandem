@@ -13,7 +13,7 @@ export function UpdatePill() {
   }, []);
 
   const key = `${s.phase}:${s.version}`;
-  if (s.phase === 'idle' || s.phase === 'checking' || dismissed === key) return null;
+  if (s.phase === 'idle' || s.phase === 'checking' || s.phase === 'latest' || s.phase === 'off' || dismissed === key) return null;
 
   const base = 'no-drag flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[11.5px]';
   if (s.phase === 'downloading') {

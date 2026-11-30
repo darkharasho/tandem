@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, FolderGit2, FolderOpen, PanelRightOpen, Pencil, Plus, Terminal, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, FolderGit2, FolderOpen, PanelRightOpen, Pencil, Plus, Settings, Terminal, Trash2, X } from 'lucide-react';
 import type { Workspace, WorkspaceSummary } from '../../shared/types';
 import { InlineEdit } from './InlineEdit';
 import { UpdatePill } from './UpdatePill';
 import { GitHubButton } from './GitHubButton';
 import { BranchPill } from './BranchPill';
+import { SettingsDialog } from './SettingsDialog';
 
 interface Props {
   platform: string;
@@ -31,6 +32,7 @@ export function TitleBar(p: Props) {
   const isMac = p.platform === 'darwin';
   const ownControls = p.platform === 'linux';
   const [editingBoard, setEditingBoard] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   return (
     <div
@@ -107,6 +109,18 @@ export function TitleBar(p: Props) {
       <UpdatePill />
 
       <GitHubButton />
+
+      <button
+        className="no-drag flex h-7 w-7 items-center justify-center rounded-md text-fg-2 hover:bg-s2 hover:text-fg"
+        onClick={() => setSettingsOpen(true)}
+        title="Settings"
+        aria-label="Settings"
+      >
+        <Settings size={14} />
+      </button>
+      {settingsOpen && (
+        <SettingsDialog workspace={p.workspace} onSetAutoApproveShell={p.onSetAutoApproveShell} onClose={() => setSettingsOpen(false)} />
+      )}
 
       {!p.railOpen && (
         <button
