@@ -492,7 +492,7 @@ export function BoardView({ workspaceId, hasFolder, board, onBoardChange, onErro
     <BoardCanvas
       initialViewport={board.viewport}
       onViewportChange={saveViewport}
-      isEmpty={board.artifacts.length === 0 && board.items.length === 0}
+      isEmpty={board.artifacts.length === 0 && board.items.length === 0 && Object.keys(ai.presence.drafts).length === 0}
       panAnywhere={panning}
       cursorClass={tool === 'sticky' || tool === 'shape' || tool === 'arrow' ? 'cursor-crosshair' : 'cursor-default'}
       controlRef={controls}
