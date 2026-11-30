@@ -293,16 +293,20 @@ export class AgentRunner {
               canUseTool: async (toolName: string, input: Record<string, unknown>, opts: { signal: AbortSignal }) => {
                 const auto = (await this.store.get(ws)).autoApproveShell === true;
                 let access = decideAccess(folder, toolName, input, auto);
-                if (access.behavior === 'ask' && run.approved?.has(commandKey(access.command))) {
+                if (access.behavior === 'ask' && access.kind === 'command' && run.approved?.has(commandKey(access.command))) {
                   access = { behavior: 'allow', activity: { kind: 'command', title: access.command } };
                 }
                 if (access.behavior === 'ask') {
-                  const decision = await this.ask(ws, board, { command: access.command, description: access.description }, opts.signal);
+                  const { kind, command, description } = access;
+                  const decision = await this.ask(ws, board, { kind, command, description }, opts.signal);
                   if (decision === 'always') await this.store.setAutoApproveShell(ws, true).catch(() => undefined);
                   access =
                     decision === 'deny'
-                      ? { behavior: 'deny', message: 'The user declined this command. Ask what they want instead, or find another way.' }
-                      : { behavior: 'allow', activity: { kind: 'command', title: access.command } };
+                      ? {
+                          behavior: 'deny',
+                          message: `The user declined ${kind === 'edit' ? 'this change' : 'this command'}. Ask what they want instead, or find another way.`,
+                        }
+                      : { behavior: 'allow', activity: { kind: kind === 'edit' ? 'file' : 'command', title: command } };
                 }
                 if (access.behavior === 'deny') return { behavior: 'deny', message: access.message };
                 if (access.activity) record(access.activity);

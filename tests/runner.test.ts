@@ -340,6 +340,17 @@ describe('AgentRunner', () => {
       expect(d.message.activity).toEqual([{ kind: 'file', title: path.join('src', 'a.ts') }]);
     });
 
+    it('asks before an edit outside the folder and records the full path once allowed', async () => {
+      const outside = path.join(os.tmpdir(), 'tandem-elsewhere', 'x.ts');
+      const { result, d } = await turnWith('Write', { file_path: outside }, (r) => {
+        const req = events.find((e) => e.type === 'approval') as Extract<AgentEvent, { type: 'approval' }>;
+        expect(req.request).toMatchObject({ kind: 'edit', command: outside });
+        r.approve(pws, pboard, req.request.id, 'allow');
+      });
+      expect(result.behavior).toBe('allow');
+      expect(d.message.activity).toEqual([{ kind: 'file', title: outside }]);
+    });
+
     it('asks before a command and runs it once approved', async () => {
       const { result, d } = await turnWith('Bash', { command: 'git status' }, (r) => {
         const req = events.find((e) => e.type === 'approval') as Extract<AgentEvent, { type: 'approval' }>;

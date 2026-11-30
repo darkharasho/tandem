@@ -413,30 +413,32 @@ function Thoughts({ text, settled }: { text: string; settled: boolean }) {
   );
 }
 
-/** A command the AI wants to run in the project folder: run it, allow all commands here, or decline. */
+/** A command the AI wants to run, or a file outside the project folder it wants to change: allow it, allow all of them here, or decline. */
 function ApprovalCard({ request, onDecide }: { request: ApprovalRequest; onDecide: (d: ApprovalDecision) => void }) {
+  const edit = request.kind === 'edit';
+  const Icon = edit ? FilePen : Terminal;
   return (
-    <div className="mb-2 rounded-xl border border-accent/40 bg-s2 p-2.5" role="alertdialog" aria-label="Run this command?">
+    <div className="mb-2 rounded-xl border border-accent/40 bg-s2 p-2.5" role="alertdialog" aria-label={edit ? 'Change this file?' : 'Run this command?'}>
       <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] text-fg-2">
-        <Terminal size={12} className="text-accent" />
-        {request.description || 'Run this command?'}
+        <Icon size={12} className="text-accent" />
+        {request.description || (edit ? 'Change a file outside the project folder?' : 'Run this command?')}
       </div>
       <pre className="mb-2 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-md bg-s0 px-2 py-1.5 font-mono text-[11.5px] text-fg select-text">
         {request.command}
       </pre>
       <div className="flex flex-wrap gap-1.5">
         <button className="h-7 rounded-md bg-accent px-2.5 text-[12px] font-medium text-s0 hover:bg-accent-hover" onClick={() => onDecide('allow')}>
-          Run
+          {edit ? 'Allow' : 'Run'}
         </button>
         <button
           className="h-7 rounded-md border border-subtle px-2.5 text-[12px] text-fg-2 hover:bg-s4 hover:text-fg"
           onClick={() => onDecide('always')}
-          title="Run this and later commands in this workspace without asking (change it in the workspace menu)"
+          title="Allow this and later commands, and changes outside the project folder, in this workspace without asking (change it in the workspace menu)"
         >
           Always allow here
         </button>
         <button className="h-7 rounded-md px-2.5 text-[12px] text-fg-3 hover:bg-s4 hover:text-danger" onClick={() => onDecide('deny')}>
-          Don't run
+          {edit ? "Don't allow" : "Don't run"}
         </button>
       </div>
     </div>

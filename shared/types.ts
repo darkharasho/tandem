@@ -424,14 +424,17 @@ export type AgentEvent = { workspaceId: string; boardId: string } & (
   | { type: 'approvalDone'; id: string }
 );
 
-/** A shell command the AI wants to run in the project folder, waiting for the user. */
+/** A shell command the AI wants to run, or a file outside the project folder it wants to change, waiting for the user. */
 export interface ApprovalRequest {
   id: string;
+  /** Absent means a command (older requests). */
+  kind?: 'command' | 'edit';
+  /** The command, or the file's absolute path for an edit. */
   command: string;
   description?: string;
 }
 
-/** allow: this once. always: this and later commands in the workspace. */
+/** allow: this once. always: this and later commands (and edits outside the folder) in the workspace. */
 export type ApprovalDecision = 'allow' | 'always' | 'deny';
 
 /** The API the preload script exposes on `window.tandem`. */
