@@ -211,6 +211,14 @@ export interface Note {
   updatedAt: string;
   /** The AI's one-line account of what it did, when it marked the note addressed. */
   resolution?: string;
+  /** Earlier answers and the user's replies to them, oldest first. */
+  thread?: NoteReply[];
+}
+
+export interface NoteReply {
+  by: 'user' | 'ai';
+  text: string;
+  at: string;
 }
 
 export interface NewNote {
@@ -223,6 +231,8 @@ export interface NotePatch {
   body?: string;
   status?: NoteStatus;
   resolution?: string;
+  /** The user answers the AI: its resolution moves into the thread and the note reopens. */
+  reply?: string;
 }
 
 // ── Plans ─────────────────────────────────────────────────────────────────

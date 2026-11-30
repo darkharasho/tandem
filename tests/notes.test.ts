@@ -35,6 +35,20 @@ describe('notes', () => {
     expect(again.resolution).toBeUndefined();
   });
 
+  it('a reply reopens the note and keeps the AI answer it replies to', async () => {
+    const n = await store.createNote(ws, board, { artifactId: art, body: 'x', anchor: {} });
+    await store.updateNote(ws, board, n.id, { status: 'addressed', resolution: 'Made it bigger' });
+    const r = await store.updateNote(ws, board, n.id, { reply: '  not that big ' });
+    expect(r.status).toBe('open');
+    expect(r.resolution).toBeUndefined();
+    expect(r.thread?.map(({ by, text }) => ({ by, text }))).toEqual([{ by: 'ai', text: 'Made it bigger' }, { by: 'user', text: 'not that big' }]);
+    await store.updateNote(ws, board, n.id, { status: 'addressed', resolution: 'Smaller now' });
+    const r2 = await store.updateNote(ws, board, n.id, { reply: 'thanks' });
+    expect(r2.thread?.map((t) => t.text)).toEqual(['Made it bigger', 'not that big', 'Smaller now', 'thanks']);
+    expect((await store.getBoard(ws, board)).notes[0]).toEqual(r2);
+    await expect(store.updateNote(ws, board, n.id, { reply: '  ' })).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+
   it('rejects empty notes, unknown artifacts and bad statuses', async () => {
     await expect(store.createNote(ws, board, { artifactId: art, body: '   ', anchor: {} })).rejects.toMatchObject({ code: 'invalid_input' });
     await expect(store.createNote(ws, board, { artifactId: 'nope', body: 'x', anchor: {} })).rejects.toMatchObject({ code: 'not_found' });

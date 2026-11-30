@@ -156,6 +156,14 @@ describe('notes', () => {
     expect(d).toContain('pinned on v1, now v3');
     expect(d).toContain('line1\n  line2');
   });
+
+  it('shows the back-and-forth after the note, oldest first', () => {
+    const n = {
+      id: 'n1', artifactId: 'a', anchor: {}, body: 'make it blue', status: 'open' as const, version: 1, createdAt: '', updatedAt: '',
+      thread: [{ by: 'ai' as const, text: 'Made the header blue', at: '' }, { by: 'user' as const, text: 'the buttons\ntoo', at: '' }],
+    };
+    expect(describeNote(n, { id: 'a', title: 'A', version: 1 })).toContain('make it blue\n  You replied: Made the header blue\n  User replied: the buttons\n    too');
+  });
 });
 
 

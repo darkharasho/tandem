@@ -34,7 +34,8 @@ export function describeNote(n: Note, artifact: Pick<Artifact, 'id' | 'title' | 
   const on = artifact ? `${artifact.id} "${artifact.title}"` : `${n.artifactId} (deleted)`;
   const stale = artifact && artifact.version !== n.version ? `, pinned on v${n.version}, now v${artifact.version}` : '';
   const status = n.status === 'addressed' ? ` [addressed${n.resolution ? `: ${n.resolution}` : ''}]` : '';
-  return `- note ${n.id} on ${on}${stale}; ${where.join(', ')}${status}:\n  ${n.body.replace(/\n/g, '\n  ')}`;
+  const thread = (n.thread ?? []).map((r) => `\n  ${r.by === 'ai' ? 'You' : 'User'} replied: ${r.text.replace(/\n/g, '\n    ')}`).join('');
+  return `- note ${n.id} on ${on}${stale}; ${where.join(', ')}${status}:\n  ${n.body.replace(/\n/g, '\n  ')}${thread}`;
 }
 
 const DEFAULT_SIZE: Record<ArtifactKind, { w: number; h: number }> = {

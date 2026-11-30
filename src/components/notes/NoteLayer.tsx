@@ -169,7 +169,8 @@ function Composer({ workspaceId, boardId, draft, number, onError }: { workspaceI
     try {
       const n = await api.notes.create(workspaceId, boardId, { artifactId: draft.artifactId, anchor: draft.anchor, body });
       store.upsert(`${workspaceId}/${boardId}`, n);
-      store.startDraft(null);
+      // Stay in note mode, ready for the next one.
+      store.setPlacing(true);
       if (send) await api.agent.send(workspaceId, boardId, '', [n.id]);
     } catch (err) {
       setBusy(false);
@@ -267,6 +268,28 @@ function NotePopover({ workspaceId, boardId, note, number, moved, onError }: { w
       onError(err);
     }
   };
+  const [reply, setReply] = useState('');
+  const [replying, setReplying] = useState(false);
+  const replyRef = useRef<HTMLTextAreaElement>(null);
+  useAutosize(replyRef, reply);
+  /** Answers the AI: reopens the note with the reply on it, and sends it along if asked. */
+  const sendReply = async (andSend: boolean) => {
+    const text = reply.trim();
+    if (!text || replying) return;
+    setReplying(true);
+    try {
+      store.upsert(key, await api.notes.update(workspaceId, boardId, note.id, { reply: text }));
+      setReply('');
+      if (andSend) {
+        await api.agent.send(workspaceId, boardId, '', [note.id]);
+        store.open(null);
+      }
+    } catch (err) {
+      onError(err);
+    } finally {
+      setReplying(false);
+    }
+  };
 
   return (
     <div className="p-2.5">
@@ -307,10 +330,62 @@ function NotePopover({ workspaceId, boardId, note, number, moved, onError }: { w
         </div>
       )}
 
+      {note.thread?.map((r, i) => (
+        <div
+          key={i}
+          className={`mt-1.5 whitespace-pre-wrap rounded-lg px-2 py-1.5 text-[12px] leading-snug select-text ${
+            r.by === 'ai' ? 'bg-s1 text-fg-2' : 'ml-4 bg-accent-dim text-fg'
+          }`}
+        >
+          <span className="mr-1 text-[10.5px] font-medium uppercase tracking-wide text-fg-3">{r.by === 'ai' ? 'AI' : 'You'}</span>
+          {r.text}
+        </div>
+      ))}
       {done && (
         <div className="mt-1.5 flex gap-1.5 rounded-lg bg-[#2f7d58]/15 px-2 py-1.5 text-[12px] leading-snug text-[#8fd3b0]">
           <Check size={13} className="mt-[1px] shrink-0" strokeWidth={2.6} />
           <span className="select-text">{note.resolution ?? 'Addressed'}</span>
+        </div>
+      )}
+      {done && (
+        <div className="mt-2">
+          <textarea
+            ref={replyRef}
+            value={reply}
+            onChange={(e) => setReply(e.target.value)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Escape') store.open(null);
+              else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void sendReply(e.ctrlKey || e.metaKey);
+              }
+            }}
+            rows={1}
+            placeholder="Reply…"
+            title="Enter saves the reply and reopens the note; Ctrl+Enter also sends it to the AI"
+            className="max-h-[180px] w-full resize-none rounded-lg border border-subtle bg-s1 px-2.5 py-1.5 text-[12.5px] leading-relaxed text-fg outline-none placeholder:text-fg-3 focus:border-accent/60"
+          />
+          {reply.trim() && (
+            <div className="mt-1.5 flex items-center justify-end gap-1.5">
+              <button
+                className="h-7 whitespace-nowrap rounded-md px-2 text-[12px] text-fg-2 hover:bg-s4 hover:text-fg disabled:opacity-40"
+                disabled={replying}
+                onClick={() => void sendReply(false)}
+                title="Save the reply and reopen the note"
+              >
+                Reply
+              </button>
+              <button
+                className="h-7 whitespace-nowrap rounded-md bg-accent px-2.5 text-[12px] font-medium text-s0 hover:bg-accent-hover disabled:opacity-40"
+                disabled={replying}
+                onClick={() => void sendReply(true)}
+                title="Reply and ask the AI to act on it now"
+              >
+                Reply &amp; send
+              </button>
+            </div>
+          )}
         </div>
       )}
       {moved && !done && (

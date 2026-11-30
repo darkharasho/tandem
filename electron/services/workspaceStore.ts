@@ -123,6 +123,7 @@ function checkSource(source: string): string {
 
 const MAX_NOTE = 4000;
 const MAX_NOTES = 500;
+const MAX_REPLIES = 40;
 
 function clip(v: unknown, max: number): string | undefined {
   if (typeof v !== 'string') return undefined;
@@ -725,6 +726,7 @@ export class WorkspaceStore {
   async updateNote(wsId: string, boardId: string, noteId: string, patch: NotePatch): Promise<Note> {
     assertId(noteId);
     const body = patch?.body !== undefined ? cleanBody(patch.body) : undefined;
+    const reply = patch?.reply !== undefined ? cleanBody(patch.reply) : undefined;
     if (patch?.status !== undefined && patch.status !== 'open' && patch.status !== 'addressed') {
       throw new StoreError('invalid_input', `Unknown note status: ${String(patch.status)}`);
     }
@@ -740,6 +742,12 @@ export class WorkspaceStore {
       if (patch.status === 'open') delete next.resolution;
       const resolution = clip(patch.resolution, 400);
       if (resolution && next.status === 'addressed') next.resolution = resolution;
+      if (reply !== undefined) {
+        const earlier = current.resolution ? [{ by: 'ai' as const, text: current.resolution, at: current.updatedAt }] : [];
+        next.thread = [...(current.thread ?? []), ...earlier, { by: 'user' as const, text: reply, at: next.updatedAt }].slice(-MAX_REPLIES);
+        next.status = 'open';
+        delete next.resolution;
+      }
       await this.writeBoard(wsId, { ...board, notes: notes.map((n) => (n.id === noteId ? next : n)) });
       return next;
     });
